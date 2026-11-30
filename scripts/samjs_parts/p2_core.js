@@ -139,30 +139,46 @@ async function execBinary(name, args, io){
   if(!node){ io.e('samsh: ' + name + ': 没有那个文件或目录\n'); return 127; }
   if(node.t === 'd'){ io.e('samsh: ' + name + ': 是一个目录\n'); return 126; }
   if(!node.x){
-    io.e('samsh: ' + name + ': 无法执行 — 只有 g++ 编译产生的可执行文件可以 ./ 运行\n');
+    io.e('samsh: ' + name + ': 无法执行 — 只有 g++ / go build 编译产生的可执行文件可以 ./ 运行\n');
     return 126;
   }
   const src = FS.read(node.x.src);
   if(src === null){ io.e('samsh: ' + name + ': 源文件 ' + node.x.src + ' 已不存在\n'); return 1; }
   const base = node.x.src.split('/').pop();
-  try{
-    if(node.x.lang === 'go'){
+  if(node.x.lang === 'go' || node.x.lang === 'goreal'){
+    const r = await Runtimes.run('go', {code: src});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+    io.e(A.gray + '[真实 Go 编译服务不可用 (' + r.reason + ') — 回退内置模拟]\n' + A.R);
+    try{
       const prog = goParse(src);
       await goRun(prog, io);
       return 0;
+    }catch(x){
+      if(x && x.__panic){
+        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + node.x.src + ':' + (x.__panic.line || 1) + ' +0x1a\n');
+        return 2;
+      }
+      if(x && x.__goerr){ io.e('# command-line-arguments\n' + base + ':' + x.__goerr.line + ':' + x.__goerr.col + ': ' + x.__goerr.msg + '\n'); return 1; }
+      io.e('go: 内部错误: ' + (x && x.message || x) + '\n');
+      return 1;
     }
-    if(node.x.lang === 'cpp'){
+  }
+  if(node.x.lang === 'cpp' || node.x.lang === 'cppreal'){
+    const r = await Runtimes.run('cpp', {code: src, stdin: getStdinText(), fileName: base});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? (r.code || 0) : 1);
+    io.e(A.gray + '[真实 g++ 服务不可用 (' + r.reason + ') — 回退内置模拟]\n' + A.R);
+    try{
       const prog = cppParse(src);
       await cppRun(prog, io);
       return 0;
+    }catch(x){
+      if(x && x.__cpperr){
+        io.e(base + ': In function \'' + (x.__cpperr.func || '<global>') + '\':\n' + base + ':' + x.__cpperr.line + ':' + x.__cpperr.col + ': error: ' + x.__cpperr.msg + '\ncompilation terminated due to -Wfatal-errors.\n');
+        return 1;
+      }
+      io.e(base + ': 运行错误: ' + (x && x.message || x) + '\n');
+      return 1;
     }
-  }catch(x){
-    if(x && x.__panic){
-      io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + node.x.src + ':' + (x.__panic.line || 1) + ' +0x1a\n');
-      return 2;
-    }
-    io.e(base + ': 运行错误: ' + (x && x.__cpperr ? x.__cpperr.msg : (x && x.message || x)) + '\n');
-    return 1;
   }
   io.e('samsh: ' + name + ': 未知可执行格式\n');
   return 126;
@@ -376,19 +392,19 @@ def('reset', '恢复出厂文件系统', async (a, io) => {
 });
 def('help', '显示命令列表', async (a, io) => {
   io.w(A.bwhite + 'SamJS Linux ' + SAM_VERSION + A.R + ' — 可用命令\n');
-  io.w(A.bcyan + '语言模拟 (假模拟解释器, 常用语法子集):' + A.R + '\n');
-  io.w('  python3 FILE.py            运行 Python 程序\n');
-  io.w('  python3                    进入 Python REPL (exit() 退出)\n');
-  io.w('  go run FILE.go             编译并运行 Go 程序\n');
-  io.w('  go build FILE.go           编译为可执行文件 (./名字 运行)\n');
-  io.w('  g++ FILE.cpp -o NAME       编译 C++ (gcc 等价); ./NAME 运行\n');
+  io.w(A.bcyan + '真实语言运行时 (联网时自动使用, 离线回退内置模拟):' + A.R + '\n');
+  io.w('  python3 FILE.py            真实 CPython (Pyodide WASM) 运行, 支持 pip 包\n');
+  io.w('  python3                    进入 Python REPL (exit() 退出; 行尾 : 续行)\n');
+  io.w('  go run FILE.go             Go 官方编译服务真实编译运行 (play.golang.org)\n');
+  io.w('  go build FILE.go           官方编译检查, 产物 ./名字 真实运行\n');
+  io.w('  g++ FILE.cpp -o NAME       真实 g++ 13.2 编译 (C++20/STL 全支持); ./NAME 真实执行\n');
   io.w(A.bcyan + '文件 / 目录:' + A.R + '\n');
   const fileCmds = ['ls','cd','pwd','cat','echo','mkdir','rmdir','rm','touch','cp','mv','grep','wc','nano'];
   for(const n of fileCmds) io.w('  ' + n.padEnd(10) + CMDS[n].d + '\n');
   io.w(A.bcyan + '系统 / 其他:' + A.R + '\n');
   const sysCmds = ['neofetch','uname','whoami','hostname','date','history','which','clear','reset','exit'];
   for(const n of sysCmds) io.w('  ' + n.padEnd(10) + CMDS[n].d + '\n');
-  io.w(A.gray + '说明: python/gcc 为等价别名; 解释器为 JS 假模拟, 不支持的语法会明确报错; 文件保存在浏览器 localStorage。' + A.R + '\n');
+  io.w(A.gray + '提示: 程序的 input()/cin >> 从工具栏 stdin 面板读取; 死循环可用 ■停止 或 Ctrl+C 中止;\n      文件保存在浏览器 localStorage; 真实运行时首次加载需 10~30 秒 (py/c++), go 每次走官方服务。' + A.R + '\n');
   return 0;
 });
 def('neofetch', '系统信息展示', async (a, io) => {
@@ -406,13 +422,13 @@ def('neofetch', '系统信息展示', async (a, io) => {
   const info = [
     A.bwhite + 'sam@samjs' + A.R,
     '─────────────────────',
-    A.bgreen + 'OS' + A.R + ': SamJS Linux ' + SAM_VERSION + ' x86_64 (模拟)',
+    A.bgreen + 'OS' + A.R + ': SamJS Linux ' + SAM_VERSION + ' x86_64 (真实+模拟)',
     A.bgreen + 'Host' + A.R + ': ' + agent,
-    A.bgreen + 'Kernel' + A.R + ': 5.0.0-samsh (JS 假模拟)',
+    A.bgreen + 'Kernel' + A.R + ': 5.0.0-samsh (JS 双内核)',
     A.bgreen + 'Uptime' + A.R + ': ' + up + 's',
-    A.bgreen + 'Shell' + A.R + ': samsh 1.0',
-    A.bgreen + 'CPU' + A.R + ': JS Engine Virtual CPU (1 核)',
-    A.bgreen + '语言' + A.R + ': python3 · go · g++ (假模拟)',
+    A.bgreen + 'Shell' + A.R + ': samsh 2.0',
+    A.bgreen + 'CPU' + A.R + ': WASM + JS Engine (真实运行时)',
+    A.bgreen + '语言' + A.R + ': Pyodide(CPython) · Go官方服务 · godbolt(g++)',
     A.bgreen + '仓库' + A.R + ': github.com/samaidev/samjslinux'
   ];
   const rows = Math.max(logo.length, info.length);
@@ -423,22 +439,51 @@ def('neofetch', '系统信息展示', async (a, io) => {
   return 0;
 });
 
-/* ---------------- 编辑器 ---------------- */
+/* ---------------- 编辑器 (CodeMirror 高亮, 降级 textarea) ---------------- */
 const Editor = {
-  path: null,
-  open(p){
+  path: null, cm: null, cmActive: false,
+  async open(p){
     const np = FS.norm(p, S.cwd);
     const cur = FS.read(np);
     if(cur === null && FS.isDir(np)){ Term.write('nano: ' + p + ': 是一个目录\n'); return; }
     this.path = np;
-    document.getElementById('ed-head').textContent = 'nano (模拟) — ' + np + (cur === null ? '  [新文件]' : '');
-    document.getElementById('ed-ta').value = cur === null ? '' : cur;
+    document.getElementById('ed-head').textContent = 'nano — ' + np + (cur === null ? '  [新文件]' : '');
+    const val = cur === null ? '' : cur;
     document.getElementById('editor').hidden = false;
-    document.getElementById('ed-ta').focus();
+    const ok = await ensureCodeMirror();
+    const ta = document.getElementById('ed-ta');
+    const host = document.getElementById('ed-cm');
+    if(ok && window.CodeMirror){
+      ta.style.display = 'none';
+      host.style.display = '';
+      this.cmActive = true;
+      if(this.cm){
+        this.cm.setValue(val);
+        this.cm.setOption('mode', cmModeFor(np));
+        setTimeout(() => { try{ this.cm.refresh(); this.cm.focus(); }catch(e){} }, 30);
+      } else {
+        try{
+          this.cm = CodeMirror(host, {value: val, mode: cmModeFor(np), lineNumbers: true, lineWrapping: true,
+            indentUnit: np.endsWith('.go') || np.endsWith('.py') ? 4 : 4, indentWithTabs: false});
+          this.cm.setSize('100%', '100%');
+          setTimeout(() => { try{ this.cm.refresh(); this.cm.focus(); }catch(e){} }, 30);
+        }catch(e){ this.cm = null; this.cmActive = false; ta.style.display = ''; host.style.display = 'none'; ta.value = val; ta.focus(); }
+      }
+    } else {
+      this.cmActive = false;
+      ta.style.display = '';
+      host.style.display = 'none';
+      ta.value = val;
+      ta.focus();
+    }
+  },
+  value(){
+    if(this.cmActive && this.cm) return this.cm.getValue();
+    return document.getElementById('ed-ta').value;
   },
   save(){
     if(!this.path) return;
-    FS.write(this.path, document.getElementById('ed-ta').value, '/');
+    FS.write(this.path, this.value(), '/');
     document.getElementById('editor').hidden = true;
     Term.write(A.bgreen + '[已保存 ' + this.path + ']' + A.R + '\n');
     this.path = null;
@@ -451,7 +496,7 @@ const Editor = {
     document.getElementById('kb').focus();
   }
 };
-def('nano', '编辑文件: nano 文件 (模拟编辑器, vi/vim/edit 等价)', async (a, io) => {
+def('nano', '编辑文件: nano 文件 (代码高亮编辑器, vi/vim/edit 等价)', async (a, io) => {
   if(!a.length){ io.e('用法: nano 文件\n'); return 2; }
   if(typeof document === 'undefined' || !Term.ready){ io.e('nano: 需要浏览器界面\n'); return 1; }
   Editor.open(a[0]);

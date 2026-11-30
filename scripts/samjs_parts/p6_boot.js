@@ -15,7 +15,7 @@ const PY_HELLO = [
 'nums.sort()',
 'print("sorted:", nums, "sum:", sum(nums))',
 '',
-'info = {"os": "SamJS Linux", "lang": "python3 模拟"}',
+'info = {"os": "SamJS Linux", "lang": "CPython/Pyodide"}',
 'for k, v in info.items():',
 '    print(f"  {k}: {v}")',
 '',
@@ -45,7 +45,7 @@ const PY_FIB = [
 ''
 ].join('\n');
 const GO_HELLO = [
-'// hello.go — SamJS Go 模拟解释器示例',
+'// hello.go — 官方编译服务真实运行 (play.golang.org)',
 'package main',
 '',
 'import "fmt"',
@@ -55,7 +55,7 @@ const GO_HELLO = [
 '}',
 '',
 'func main() {',
-'\tfmt.Println("Hello from Go (simulated)!")',
+'\tfmt.Println("Hello from Go (real compiler)!")',
 '\tsum := 0',
 '\tfor i := 1; i <= 10; i++ {',
 '\t\tsum += i',
@@ -73,7 +73,7 @@ const GO_HELLO = [
 ''
 ].join('\n');
 const CPP_HELLO = [
-'// hello.cpp — SamJS C++ 模拟解释器示例',
+'// hello.cpp — 真实 g++ 13.2 编译执行 (godbolt.org)',
 '#include <iostream>',
 '#include <vector>',
 '#include <string>',
@@ -84,7 +84,7 @@ const CPP_HELLO = [
 '}',
 '',
 'int main() {',
-'    cout << "Hello from C++ (simulated)!" << endl;',
+'    cout << "Hello from C++ (real semantics)!" << endl;',
 '    int sum = 0;',
 '    for (int i = 1; i <= 10; i++) {',
 '        sum += i;',
@@ -96,20 +96,125 @@ const CPP_HELLO = [
 '    nums.push_back(8);',
 '    cout << "size = " << nums.size() << ", square(6) = " << square(6) << endl;',
 '    string lang = "cpp";',
-'    cout << "lang: " << lang + " (simulated)" << endl;',
+'    cout << "lang: " << lang + " (real)" << endl;',
+'    return 0;',
+'}',
+''
+].join('\n');
+const PY_REAL = [
+'# real_py.py — 真实 CPython (Pyodide) 能力演示: 类/异常/标准库/推导式',
+'# 注: 离线回退的内置模拟解释器不支持这些特性, 会明确报错',
+'import hashlib, json',
+'',
+'class Animal:',
+'    def __init__(self, name, sound):',
+'        self.name = name',
+'        self.sound = sound',
+'',
+'    def speak(self):',
+'        return f"{self.name} 说: {self.sound}"',
+'',
+'zoo = [Animal("猫", "喵"), Animal("狗", "汪")]',
+'for a in zoo:',
+'    print(a.speak())',
+'',
+'try:',
+'    1 / 0',
+'except ZeroDivisionError as e:',
+'    print("捕获异常:", e)',
+'',
+'print("md5(samjs) =", hashlib.md5(b"samjs").hexdigest())',
+'print(json.dumps({"os": "SamJS Linux", "engine": "CPython WASM"}, ensure_ascii=False))',
+'',
+'def primes(n):',
+'    return [x for x in range(2, n) if all(x % p for p in range(2, int(x ** 0.5) + 1))]',
+'',
+'print("100以内素数:", primes(100))',
+''
+].join('\n');
+const GO_REAL = [
+'// real_go.go — 官方 Go 编译器能力演示: map/sort/strings (需联网)',
+'package main',
+'',
+'import (',
+'\t"fmt"',
+'\t"sort"',
+'\t"strings"',
+')',
+'',
+'func wordFreq(s string) map[string]int {',
+'\tm := map[string]int{}',
+'\tfor _, w := range strings.Fields(s) {',
+'\t\tm[w]++',
+'\t}',
+'\treturn m',
+'}',
+'',
+'func main() {',
+'\tfreq := wordFreq("go is fun go is fast")',
+'\tkeys := []string{}',
+'\tfor k := range freq {',
+'\t\tkeys = append(keys, k)',
+'\t}',
+'\tsort.Strings(keys)',
+'\tfor _, k := range keys {',
+'\t\tfmt.Printf("%-6s %d\\n", k, freq[k])',
+'\t}',
+'\tvar b strings.Builder',
+'\tb.WriteString("real ")',
+'\tb.WriteString("go compiler")',
+'\tfmt.Println(b.String())',
+'}',
+''
+].join('\n');
+const CPP_REAL = [
+'// real_cpp.cpp — 真实 g++ 13.2 编译执行 (godbolt.org): 完整 C++20/STL, 需联网',
+'#include <algorithm>',
+'#include <iostream>',
+'#include <map>',
+'#include <string>',
+'#include <vector>',
+'using namespace std;',
+'',
+'class Counter {',
+'    int value;',
+'public:',
+'    Counter(int v) : value(v) {}',
+'    void inc() { value++; }',
+'    int get() const { return value; }',
+'};',
+'',
+'int main() {',
+'    vector<string> langs = {"python3", "go", "c++"};',
+'    sort(langs.begin(), langs.end());',
+'    map<string, int> m;',
+'    m["samjs"] = 2026;',
+'    Counter c(41);',
+'    c.inc();',
+'    cout << "count = " << c.get() << endl;',
+'    for (const auto& s : langs) cout << "lang: " << s << endl;',
+'    cout << "map[samjs] = " << m["samjs"] << endl;',
+'    string s = "real";',
+'    s += " g++ 13.2 (STL)";',
+'    cout << s << endl;',
 '    return 0;',
 '}',
 ''
 ].join('\n');
 const WELCOME_MD = [
-'# SamJS Linux',
+'# SamJS Linux v2',
 '',
-'纯浏览器模拟的 Linux 终端, python3 / go run / g++ 由内置 JS 解释器"假模拟"执行。',
+'浏览器里的 Linux 终端 + **真实编译运行**:',
 '',
-'- 示例: python3 hello.py · python3 fib.py · go run hello.go',
-'- C++:  g++ hello.cpp -o hello 然后 ./hello',
-'- 编辑: nano hello.py (改完保存即可运行)',
-'- 帮助: help',
+'- python3 = 真实 CPython (Pyodide WASM, 支持 import numpy 等包)',
+'- go run  = Go 官方编译服务 (play.golang.org, 完整 Go 语言)',
+'- g++    = 真实 g++ 13.2 (godbolt.org, 完整 C++20/STL)',
+'- 离线时自动回退到内置模拟解释器 (常用语法子集)',
+'',
+'- stdin:  工具栏 stdin 面板 → input()/cin >> 从这里读',
+'- 停止:   死循环用 ■停止 或 Ctrl+C 中止 (Web Worker)',
+'- 示例:  python3 hello.py · python3 real_py.py · go run real_go.go · g++ real_cpp.cpp -o rc && ./rc',
+'- 编辑:  nano real_py.py (代码高亮)',
 '',
 '仓库: https://github.com/samaidev/samjslinux',
 ''
@@ -120,13 +225,16 @@ function factoryFS(){
     root: D({
       'hello.py': F(PY_HELLO),
       'fib.py': F(PY_FIB),
+      'real_py.py': F(PY_REAL),
       'hello.go': F(GO_HELLO),
+      'real_go.go': F(GO_REAL),
       'hello.cpp': F(CPP_HELLO),
+      'real_cpp.cpp': F(CPP_REAL),
       'readme.md': F(WELCOME_MD)
     }),
     etc: D({
-      'motd': F('Welcome to SamJS Linux (模拟)\n\n语言模拟: python3 · go run · g++  — 常用语法子集, 不支持的语法会明确报错\n'),
-      'os-release': F('NAME="SamJS Linux"\nVERSION=1.0.0\nPRETTY_NAME="SamJS Linux 1.0.0 (模拟)"\n')
+      'motd': F('Welcome to SamJS Linux v2\n\n真实运行时: python3(Pyodide/CPython) · go(官方编译服务) · g++(godbolt 真 g++ 13.2)\n联网自动使用; 离线回退内置模拟解释器\nstdin 输入: 工具栏 stdin 面板 · 中止运行: ■停止 或 Ctrl+C\n'),
+      'os-release': F('NAME="SamJS Linux"\nVERSION=2.0.0\nPRETTY_NAME="SamJS Linux 2.0.0 (真实+模拟双内核)"\n')
     }),
     tmp: D({}),
     usr: D({bin: D({}), local: D({bin: D({})})}),
@@ -136,9 +244,10 @@ function factoryFS(){
 
 /* ---------------- 启动与 UI ---------------- */
 function banner(){
-  Term.write(A.bgreen + '▚▞ SamJS Linux ' + SAM_VERSION + A.R + ' ─ 浏览器里的模拟 Linux 终端\n');
-  Term.write('内核 samsh 5.0 (JS 模拟) · 单文件 · 离线运行 · localStorage 持久化\n');
-  Term.write(A.cyan + '内置假模拟解释器: ' + A.R + 'python3 · go run · g++ (常用语法子集, 不支持的语法会明确报错)\n');
+  Term.write(A.bgreen + '▚▞ SamJS Linux ' + SAM_VERSION + A.R + ' ─ 浏览器里的 Linux 终端 · 真实编译运行\n');
+  Term.write('内核 samsh 5.0 (真实+模拟双内核) · 单文件 · localStorage 持久化\n');
+  Term.write(A.cyan + '真实运行时: ' + A.R + 'python3 → Pyodide/CPython WASM · go → 官方编译服务 · g++ → godbolt 真实 g++ 13.2\n');
+  Term.write(A.gray + '  联网自动使用真实运行时; 离线回退内置模拟 · stdin 面板输入 · ■停止/Ctrl+C 中止运行' + A.R + '\n');
   Term.write('输入 ' + A.bwhite + 'help' + A.R + ' 查看命令 · 点下方按钮直接运行示例 · 仓库: github.com/samaidev/samjslinux\n\n');
 }
 function renderToolbar(){
@@ -148,12 +257,12 @@ function renderToolbar(){
     ['neofetch', 'neofetch'],
     ['ls', 'ls'],
     ['sep', null],
-    ['nano hello.py', 'nano hello.py'],
+    ['nano real_py.py', 'nano real_py.py'],
     ['python3 hello.py', 'python3 hello.py'],
-    ['python3 fib.py', 'python3 fib.py'],
+    ['python3 real_py.py', 'python3 real_py.py'],
     ['sep', null],
     ['go run hello.go', 'go run hello.go'],
-    ['g++ hello.cpp -o hello && ./hello', 'g++ hello.cpp -o hello && ./hello'],
+    ['g++ real_cpp.cpp -o rc && ./rc', 'g++ real_cpp.cpp -o rc && ./rc'],
     ['sep', null],
     ['cat readme.md', 'readme'],
     ['clear', '清屏']
@@ -227,6 +336,7 @@ function wireUI(){
     if((e.ctrlKey || e.metaKey) && e.key === 's'){ e.preventDefault(); Editor.save(); }
   });
   document.getElementById('hdr-sub').textContent = 'samsh · ' + S.env.USER + '@' + S.env.HOSTNAME;
+  if(typeof Runtimes !== 'undefined' && Runtimes.wireUI) Runtimes.wireUI();
 }
 function boot(){
   Term.init();
@@ -260,6 +370,6 @@ if(typeof document !== 'undefined' && typeof document.getElementById === 'functi
 if(typeof globalThis !== 'undefined'){
   globalThis.__SAM = {SAM_VERSION, FS, S, Term, IO, CMDS, def, runLine, execPart, submitLine,
     promptStr, factoryFS, boot, banner, pyRun, pyParse, pyReplLine, goParse, goRun, cppParse, cppRun,
-    shellTokens, PY_HELLO, PY_FIB, GO_HELLO, CPP_HELLO, readStdin, setStdinProvider: (f) => { stdinProvider = f; },
-    Editor};
+    shellTokens, PY_HELLO, PY_FIB, GO_HELLO, CPP_HELLO, PY_REAL, GO_REAL, CPP_REAL, readStdin,
+    setStdinProvider: (f) => { stdinProvider = f; }, Editor, Runtimes, getStdinText};
 }

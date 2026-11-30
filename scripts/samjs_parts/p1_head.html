@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="SamJS Linux - 纯浏览器模拟 Linux 终端, python3 / go / g++ 假模拟解释器, 单文件、离线运行">
-<title>SamJS Linux — 浏览器里的模拟 Linux 终端</title>
+<meta name="description" content="SamJS Linux v2 - 浏览器里的 Linux 终端: python3(Pyodide/CPython WASM) / go(官方编译服务) / g++(godbolt 真 g++) 真实编译运行, 离线回退内置模拟, 单文件">
+<title>SamJS Linux v2 — 真实 Py/Go/C++ 编译运行 + 模拟终端</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;height:100%}
@@ -56,6 +56,17 @@ button:active{transform:translateY(1px)}
   flex:1 1 auto;background:#0b0f0d;color:#d7dad2;border:0;outline:0;resize:none;
   padding:10px;font:inherit;line-height:1.5;white-space:pre;overflow:auto;
 }
+#ed-cm{flex:1 1 auto;overflow:hidden}
+#ed-cm .CodeMirror{height:100%}
+#rt-status{flex:0 0 auto;background:#3a2f10;color:#f2cc60;padding:4px 10px;font-size:.9em}
+#stdin-panel{flex:0 0 auto;background:#101a16;border-top:1px solid #1d3329;padding:6px 10px}
+#stdin-head{color:#9fb3a8;font-size:.85em;margin-bottom:4px}
+#stdin-ta{width:100%;background:#0b0f0d;color:#d7dad2;border:1px solid #2e5548;border-radius:4px;padding:6px;font:inherit;resize:vertical;min-height:44px;max-height:140px}
+.CodeMirror{background:#0b0f0d;color:#d7dad2;font-family:inherit;font-size:inherit;line-height:1.5}
+.CodeMirror-gutters{background:#101a16;border-right:1px solid #1d3329}
+.CodeMirror-linenumber{color:#3f5a4e}
+.CodeMirror-cursor{border-left:1px solid #d7dad2}
+.CodeMirror-selected{background:#1e4238}
 #ed-foot{flex:0 0 auto;padding:6px 10px;background:#101a16;border-top:1px solid #1d3329;color:#9fb3a8;display:flex;gap:8px;align-items:center}
 #ed-hint{flex:1 1 auto;white-space:pre-wrap;word-break:break-all}
 .fg-black{color:#6e7681}.fg-red{color:#e05555}.fg-green{color:#4fc46a}.fg-yellow{color:#d9c56a}
@@ -82,13 +93,19 @@ button:active{transform:translateY(1px)}
   </div>
 </header>
 <main id="termwrap"><div id="out"></div><div id="inline"></div></main>
+<div id="rt-status" hidden></div>
+<div id="stdin-panel" hidden>
+  <div id="stdin-head">程序标准输入 stdin — input() / cin &gt;&gt; 从这里逐行读取 (运行前先填好)</div>
+  <textarea id="stdin-ta" rows="3" spellcheck="false" placeholder="示例:&#10;42&#10;hello world"></textarea>
+</div>
 <div id="toolbar"></div>
 <input id="kb" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="终端输入">
 <div id="editor" hidden>
   <div id="ed-head"></div>
   <textarea id="ed-ta" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <div id="ed-cm" style="display:none"></div>
   <div id="ed-foot">
-    <span id="ed-hint">模拟编辑器 · 修改后点保存即可在终端运行</span>
+    <span id="ed-hint">编辑器 · 修改后点保存即可在终端运行</span>
     <button id="ed-save">保存并退出</button>
     <button id="ed-cancel">取消</button>
   </div>
@@ -96,12 +113,13 @@ button:active{transform:translateY(1px)}
 <script>
 'use strict';
 /* ============================================================
- * SamJS Linux — 浏览器里的模拟 Linux 终端
- * 单文件 · 无依赖 · 离线运行 · localStorage 持久化
- * python3 / go run / g++ 由内置 JS 解释器"假模拟"执行 (常用语法子集)
+ * SamJS Linux v2 — 浏览器里的 Linux 终端 + 真实编译运行
+ * 单文件 · localStorage 持久化
+ * python3 = Pyodide (CPython WASM) · go = 官方编译服务 · g++ = godbolt 真 g++
+ * 运行在 Web Worker (可 ■停止); 运行时不可用时回退内置模拟解释器
  * 开源仓库: https://github.com/samaidev/samjslinux
  * ============================================================ */
-const SAM_VERSION = '1.0.0';
+const SAM_VERSION = '2.0.0';
 const LS_FS = 'samjs.fs.v1';
 const LS_HIST = 'samjs.hist.v1';
 

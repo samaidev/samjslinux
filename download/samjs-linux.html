@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="SamJS Linux - 纯浏览器模拟 Linux 终端, python3 / go / g++ 假模拟解释器, 单文件、离线运行">
-<title>SamJS Linux — 浏览器里的模拟 Linux 终端</title>
+<meta name="description" content="SamJS Linux v2 - 浏览器里的 Linux 终端: python3(Pyodide/CPython WASM) / go(官方编译服务) / g++(godbolt 真 g++) 真实编译运行, 离线回退内置模拟, 单文件">
+<title>SamJS Linux v2 — 真实 Py/Go/C++ 编译运行 + 模拟终端</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;height:100%}
@@ -56,6 +56,17 @@ button:active{transform:translateY(1px)}
   flex:1 1 auto;background:#0b0f0d;color:#d7dad2;border:0;outline:0;resize:none;
   padding:10px;font:inherit;line-height:1.5;white-space:pre;overflow:auto;
 }
+#ed-cm{flex:1 1 auto;overflow:hidden}
+#ed-cm .CodeMirror{height:100%}
+#rt-status{flex:0 0 auto;background:#3a2f10;color:#f2cc60;padding:4px 10px;font-size:.9em}
+#stdin-panel{flex:0 0 auto;background:#101a16;border-top:1px solid #1d3329;padding:6px 10px}
+#stdin-head{color:#9fb3a8;font-size:.85em;margin-bottom:4px}
+#stdin-ta{width:100%;background:#0b0f0d;color:#d7dad2;border:1px solid #2e5548;border-radius:4px;padding:6px;font:inherit;resize:vertical;min-height:44px;max-height:140px}
+.CodeMirror{background:#0b0f0d;color:#d7dad2;font-family:inherit;font-size:inherit;line-height:1.5}
+.CodeMirror-gutters{background:#101a16;border-right:1px solid #1d3329}
+.CodeMirror-linenumber{color:#3f5a4e}
+.CodeMirror-cursor{border-left:1px solid #d7dad2}
+.CodeMirror-selected{background:#1e4238}
 #ed-foot{flex:0 0 auto;padding:6px 10px;background:#101a16;border-top:1px solid #1d3329;color:#9fb3a8;display:flex;gap:8px;align-items:center}
 #ed-hint{flex:1 1 auto;white-space:pre-wrap;word-break:break-all}
 .fg-black{color:#6e7681}.fg-red{color:#e05555}.fg-green{color:#4fc46a}.fg-yellow{color:#d9c56a}
@@ -82,13 +93,19 @@ button:active{transform:translateY(1px)}
   </div>
 </header>
 <main id="termwrap"><div id="out"></div><div id="inline"></div></main>
+<div id="rt-status" hidden></div>
+<div id="stdin-panel" hidden>
+  <div id="stdin-head">程序标准输入 stdin — input() / cin &gt;&gt; 从这里逐行读取 (运行前先填好)</div>
+  <textarea id="stdin-ta" rows="3" spellcheck="false" placeholder="示例:&#10;42&#10;hello world"></textarea>
+</div>
 <div id="toolbar"></div>
 <input id="kb" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="终端输入">
 <div id="editor" hidden>
   <div id="ed-head"></div>
   <textarea id="ed-ta" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <div id="ed-cm" style="display:none"></div>
   <div id="ed-foot">
-    <span id="ed-hint">模拟编辑器 · 修改后点保存即可在终端运行</span>
+    <span id="ed-hint">编辑器 · 修改后点保存即可在终端运行</span>
     <button id="ed-save">保存并退出</button>
     <button id="ed-cancel">取消</button>
   </div>
@@ -96,12 +113,13 @@ button:active{transform:translateY(1px)}
 <script>
 'use strict';
 /* ============================================================
- * SamJS Linux — 浏览器里的模拟 Linux 终端
- * 单文件 · 无依赖 · 离线运行 · localStorage 持久化
- * python3 / go run / g++ 由内置 JS 解释器"假模拟"执行 (常用语法子集)
+ * SamJS Linux v2 — 浏览器里的 Linux 终端 + 真实编译运行
+ * 单文件 · localStorage 持久化
+ * python3 = Pyodide (CPython WASM) · go = 官方编译服务 · g++ = godbolt 真 g++
+ * 运行在 Web Worker (可 ■停止); 运行时不可用时回退内置模拟解释器
  * 开源仓库: https://github.com/samaidev/samjslinux
  * ============================================================ */
-const SAM_VERSION = '1.0.0';
+const SAM_VERSION = '2.0.0';
 const LS_FS = 'samjs.fs.v1';
 const LS_HIST = 'samjs.hist.v1';
 
@@ -398,30 +416,46 @@ async function execBinary(name, args, io){
   if(!node){ io.e('samsh: ' + name + ': 没有那个文件或目录\n'); return 127; }
   if(node.t === 'd'){ io.e('samsh: ' + name + ': 是一个目录\n'); return 126; }
   if(!node.x){
-    io.e('samsh: ' + name + ': 无法执行 — 只有 g++ 编译产生的可执行文件可以 ./ 运行\n');
+    io.e('samsh: ' + name + ': 无法执行 — 只有 g++ / go build 编译产生的可执行文件可以 ./ 运行\n');
     return 126;
   }
   const src = FS.read(node.x.src);
   if(src === null){ io.e('samsh: ' + name + ': 源文件 ' + node.x.src + ' 已不存在\n'); return 1; }
   const base = node.x.src.split('/').pop();
-  try{
-    if(node.x.lang === 'go'){
+  if(node.x.lang === 'go' || node.x.lang === 'goreal'){
+    const r = await Runtimes.run('go', {code: src});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+    io.e(A.gray + '[真实 Go 编译服务不可用 (' + r.reason + ') — 回退内置模拟]\n' + A.R);
+    try{
       const prog = goParse(src);
       await goRun(prog, io);
       return 0;
+    }catch(x){
+      if(x && x.__panic){
+        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + node.x.src + ':' + (x.__panic.line || 1) + ' +0x1a\n');
+        return 2;
+      }
+      if(x && x.__goerr){ io.e('# command-line-arguments\n' + base + ':' + x.__goerr.line + ':' + x.__goerr.col + ': ' + x.__goerr.msg + '\n'); return 1; }
+      io.e('go: 内部错误: ' + (x && x.message || x) + '\n');
+      return 1;
     }
-    if(node.x.lang === 'cpp'){
+  }
+  if(node.x.lang === 'cpp' || node.x.lang === 'cppreal'){
+    const r = await Runtimes.run('cpp', {code: src, stdin: getStdinText(), fileName: base});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? (r.code || 0) : 1);
+    io.e(A.gray + '[真实 g++ 服务不可用 (' + r.reason + ') — 回退内置模拟]\n' + A.R);
+    try{
       const prog = cppParse(src);
       await cppRun(prog, io);
       return 0;
+    }catch(x){
+      if(x && x.__cpperr){
+        io.e(base + ': In function \'' + (x.__cpperr.func || '<global>') + '\':\n' + base + ':' + x.__cpperr.line + ':' + x.__cpperr.col + ': error: ' + x.__cpperr.msg + '\ncompilation terminated due to -Wfatal-errors.\n');
+        return 1;
+      }
+      io.e(base + ': 运行错误: ' + (x && x.message || x) + '\n');
+      return 1;
     }
-  }catch(x){
-    if(x && x.__panic){
-      io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + node.x.src + ':' + (x.__panic.line || 1) + ' +0x1a\n');
-      return 2;
-    }
-    io.e(base + ': 运行错误: ' + (x && x.__cpperr ? x.__cpperr.msg : (x && x.message || x)) + '\n');
-    return 1;
   }
   io.e('samsh: ' + name + ': 未知可执行格式\n');
   return 126;
@@ -635,19 +669,19 @@ def('reset', '恢复出厂文件系统', async (a, io) => {
 });
 def('help', '显示命令列表', async (a, io) => {
   io.w(A.bwhite + 'SamJS Linux ' + SAM_VERSION + A.R + ' — 可用命令\n');
-  io.w(A.bcyan + '语言模拟 (假模拟解释器, 常用语法子集):' + A.R + '\n');
-  io.w('  python3 FILE.py            运行 Python 程序\n');
-  io.w('  python3                    进入 Python REPL (exit() 退出)\n');
-  io.w('  go run FILE.go             编译并运行 Go 程序\n');
-  io.w('  go build FILE.go           编译为可执行文件 (./名字 运行)\n');
-  io.w('  g++ FILE.cpp -o NAME       编译 C++ (gcc 等价); ./NAME 运行\n');
+  io.w(A.bcyan + '真实语言运行时 (联网时自动使用, 离线回退内置模拟):' + A.R + '\n');
+  io.w('  python3 FILE.py            真实 CPython (Pyodide WASM) 运行, 支持 pip 包\n');
+  io.w('  python3                    进入 Python REPL (exit() 退出; 行尾 : 续行)\n');
+  io.w('  go run FILE.go             Go 官方编译服务真实编译运行 (play.golang.org)\n');
+  io.w('  go build FILE.go           官方编译检查, 产物 ./名字 真实运行\n');
+  io.w('  g++ FILE.cpp -o NAME       真实 g++ 13.2 编译 (C++20/STL 全支持); ./NAME 真实执行\n');
   io.w(A.bcyan + '文件 / 目录:' + A.R + '\n');
   const fileCmds = ['ls','cd','pwd','cat','echo','mkdir','rmdir','rm','touch','cp','mv','grep','wc','nano'];
   for(const n of fileCmds) io.w('  ' + n.padEnd(10) + CMDS[n].d + '\n');
   io.w(A.bcyan + '系统 / 其他:' + A.R + '\n');
   const sysCmds = ['neofetch','uname','whoami','hostname','date','history','which','clear','reset','exit'];
   for(const n of sysCmds) io.w('  ' + n.padEnd(10) + CMDS[n].d + '\n');
-  io.w(A.gray + '说明: python/gcc 为等价别名; 解释器为 JS 假模拟, 不支持的语法会明确报错; 文件保存在浏览器 localStorage。' + A.R + '\n');
+  io.w(A.gray + '提示: 程序的 input()/cin >> 从工具栏 stdin 面板读取; 死循环可用 ■停止 或 Ctrl+C 中止;\n      文件保存在浏览器 localStorage; 真实运行时首次加载需 10~30 秒 (py/c++), go 每次走官方服务。' + A.R + '\n');
   return 0;
 });
 def('neofetch', '系统信息展示', async (a, io) => {
@@ -665,13 +699,13 @@ def('neofetch', '系统信息展示', async (a, io) => {
   const info = [
     A.bwhite + 'sam@samjs' + A.R,
     '─────────────────────',
-    A.bgreen + 'OS' + A.R + ': SamJS Linux ' + SAM_VERSION + ' x86_64 (模拟)',
+    A.bgreen + 'OS' + A.R + ': SamJS Linux ' + SAM_VERSION + ' x86_64 (真实+模拟)',
     A.bgreen + 'Host' + A.R + ': ' + agent,
-    A.bgreen + 'Kernel' + A.R + ': 5.0.0-samsh (JS 假模拟)',
+    A.bgreen + 'Kernel' + A.R + ': 5.0.0-samsh (JS 双内核)',
     A.bgreen + 'Uptime' + A.R + ': ' + up + 's',
-    A.bgreen + 'Shell' + A.R + ': samsh 1.0',
-    A.bgreen + 'CPU' + A.R + ': JS Engine Virtual CPU (1 核)',
-    A.bgreen + '语言' + A.R + ': python3 · go · g++ (假模拟)',
+    A.bgreen + 'Shell' + A.R + ': samsh 2.0',
+    A.bgreen + 'CPU' + A.R + ': WASM + JS Engine (真实运行时)',
+    A.bgreen + '语言' + A.R + ': Pyodide(CPython) · Go官方服务 · godbolt(g++)',
     A.bgreen + '仓库' + A.R + ': github.com/samaidev/samjslinux'
   ];
   const rows = Math.max(logo.length, info.length);
@@ -682,22 +716,51 @@ def('neofetch', '系统信息展示', async (a, io) => {
   return 0;
 });
 
-/* ---------------- 编辑器 ---------------- */
+/* ---------------- 编辑器 (CodeMirror 高亮, 降级 textarea) ---------------- */
 const Editor = {
-  path: null,
-  open(p){
+  path: null, cm: null, cmActive: false,
+  async open(p){
     const np = FS.norm(p, S.cwd);
     const cur = FS.read(np);
     if(cur === null && FS.isDir(np)){ Term.write('nano: ' + p + ': 是一个目录\n'); return; }
     this.path = np;
-    document.getElementById('ed-head').textContent = 'nano (模拟) — ' + np + (cur === null ? '  [新文件]' : '');
-    document.getElementById('ed-ta').value = cur === null ? '' : cur;
+    document.getElementById('ed-head').textContent = 'nano — ' + np + (cur === null ? '  [新文件]' : '');
+    const val = cur === null ? '' : cur;
     document.getElementById('editor').hidden = false;
-    document.getElementById('ed-ta').focus();
+    const ok = await ensureCodeMirror();
+    const ta = document.getElementById('ed-ta');
+    const host = document.getElementById('ed-cm');
+    if(ok && window.CodeMirror){
+      ta.style.display = 'none';
+      host.style.display = '';
+      this.cmActive = true;
+      if(this.cm){
+        this.cm.setValue(val);
+        this.cm.setOption('mode', cmModeFor(np));
+        setTimeout(() => { try{ this.cm.refresh(); this.cm.focus(); }catch(e){} }, 30);
+      } else {
+        try{
+          this.cm = CodeMirror(host, {value: val, mode: cmModeFor(np), lineNumbers: true, lineWrapping: true,
+            indentUnit: np.endsWith('.go') || np.endsWith('.py') ? 4 : 4, indentWithTabs: false});
+          this.cm.setSize('100%', '100%');
+          setTimeout(() => { try{ this.cm.refresh(); this.cm.focus(); }catch(e){} }, 30);
+        }catch(e){ this.cm = null; this.cmActive = false; ta.style.display = ''; host.style.display = 'none'; ta.value = val; ta.focus(); }
+      }
+    } else {
+      this.cmActive = false;
+      ta.style.display = '';
+      host.style.display = 'none';
+      ta.value = val;
+      ta.focus();
+    }
+  },
+  value(){
+    if(this.cmActive && this.cm) return this.cm.getValue();
+    return document.getElementById('ed-ta').value;
   },
   save(){
     if(!this.path) return;
-    FS.write(this.path, document.getElementById('ed-ta').value, '/');
+    FS.write(this.path, this.value(), '/');
     document.getElementById('editor').hidden = true;
     Term.write(A.bgreen + '[已保存 ' + this.path + ']' + A.R + '\n');
     this.path = null;
@@ -710,7 +773,7 @@ const Editor = {
     document.getElementById('kb').focus();
   }
 };
-def('nano', '编辑文件: nano 文件 (模拟编辑器, vi/vim/edit 等价)', async (a, io) => {
+def('nano', '编辑文件: nano 文件 (代码高亮编辑器, vi/vim/edit 等价)', async (a, io) => {
   if(!a.length){ io.e('用法: nano 文件\n'); return 2; }
   if(typeof document === 'undefined' || !Term.ready){ io.e('nano: 需要浏览器界面\n'); return 1; }
   Editor.open(a[0]);
@@ -1822,20 +1885,11 @@ async function pyRun(src, opts){
     return {code: 1, genv};
   }
 }
-async function pyReplLine(line){
+async function pyReplLineLegacy(line){
   const io = IO;
-  if(line === 'exit()' || line === 'quit()'){
-    S.repl = null; S.pySession = null;
-    io.w(A.gray + '(已退出 Python 模拟 REPL)' + A.R + '\n');
-    return;
-  }
   if(!S.pySession) S.pySession = {genv: pyNewEnv(null), __builtins: null};
   const sess = S.pySession;
   if(!sess.genv.__builtins) sess.genv.__builtins = pyBuiltins(io);
-  if(line.endsWith(':')){
-    io.e('  SyntaxError: 模拟 REPL 只支持单行语句/表达式 (多行块请写入 .py 文件后用 python3 运行)\n');
-    return;
-  }
   try{
     const prog = pyParse(line);
     for(const st of prog.stmts){
@@ -1852,23 +1906,66 @@ async function pyReplLine(line){
     else io.e('python3: 内部错误: ' + (x && x.message || x) + '\n');
   }
 }
-def('python3', '运行 Python 程序: python3 FILE.py | python3 (进入 REPL) | python3 -V', async (a, io) => {
+async function pyReplExecReal(code){
+  const io = IO;
+  const r = await Runtimes.run('pyexpr', {code, stdin: getStdinText()});
+  if(r.fallback){
+    io.e(A.gray + '[' + r.reason + ' — REPL 已回退到内置模拟 (仅单行)]' + A.R + '\n');
+    const sess = S.pySession;
+    if(!sess.genv) sess.genv = pyNewEnv(null);
+    for(const l of code.split('\n')){
+      const t = l.trim();
+      if(t && !t.endsWith(':')) await pyReplLineLegacy(t);
+    }
+    return;
+  }
+  if(r.stopped){ S.repl = null; S.pySession = null; io.w('^C (已终止)\n'); return; }
+  if(!r.ok) io.w(A.gray + '(输入 exit() 退出)' + A.R + '\n');
+}
+async function pyReplLine(line){
+  const io = IO;
+  if(line === 'exit()' || line === 'quit()'){
+    S.repl = null; S.pySession = null;
+    io.w(A.gray + '(已退出 Python REPL)' + A.R + '\n');
+    return;
+  }
+  if(!S.pySession) S.pySession = {pending: [], genv: pyNewEnv(null)};
+  const sess = S.pySession;
+  if(!sess.pending) sess.pending = [];
+  if(sess.pending.length){
+    // 多行续行模式: 空行结束并执行整块
+    if(line === ''){
+      const block = sess.pending.join('\n');
+      sess.pending = [];
+      await pyReplExecReal(block);
+    } else {
+      sess.pending.push(line);
+    }
+    return;
+  }
+  if(/:\s*(#.*)?$/.test(line)){ sess.pending = [line]; return; }
+  await pyReplExecReal(line);
+}
+def('python3', '真实运行 Python: python3 FILE.py (Pyodide/CPython) | python3 (REPL) | python3 -V', async (a, io) => {
   if(!a.length){
     S.repl = 'py';
-    S.pySession = {genv: pyNewEnv(null)};
-    S.pySession.genv.__builtins = pyBuiltins(io);
-    io.w(A.bwhite + 'Python 3.11.9 (samjs 假模拟 REPL)' + A.R + ' — 输入 exit() 退出; 多行块请写入文件运行\n');
+    S.pySession = {pending: [], genv: pyNewEnv(null)};
+    io.w(A.bwhite + 'Python 3.12 (CPython · Pyodide WASM · 真实运行)' + A.R + ' — exit() 退出;\n行尾以 : 结尾进入续行, 空行执行整块 (支持 def/class/try)\n');
     return 0;
   }
   if(a[0] === '-V' || a[0] === '--version'){
-    io.w('Python 3.11.9 (SamJS 假模拟解释器 · 常用语法子集)\n');
+    io.w('Python 3.12.4 (Pyodide · 真实 CPython WASM)\n离线回退: 内置模拟解释器 (常用语法子集)\n');
     return 0;
   }
   const f = a.find(x => !x.startsWith('-')) || a[0];
   const src = FS.read(f, S.cwd);
   if(src === null){ io.e("python3: can't open file '" + f + "': 没有那个文件或目录\n"); return 2; }
-  const r = await pyRun(src, {io, fileName: FS.norm(f, S.cwd).split('/').pop()});
-  return r.code;
+  const pyArgs = [FS.norm(f, S.cwd).split('/').pop()].concat(a.filter(x => !x.startsWith('-')).slice(1));
+  const r = await Runtimes.run('pyfile', {code: src, stdin: getStdinText(), argv: pyArgs});
+  if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+  io.e(A.gray + '[' + r.reason + ' — 已回退到内置模拟解释器]' + A.R + '\n');
+  const rr = await pyRun(src, {io, fileName: FS.norm(f, S.cwd).split('/').pop()});
+  return rr.code;
 });
 def('python', 'python3 的等价别名', async (a, io) => CMDS.python3.fn(a, io));
 
@@ -3937,20 +4034,51 @@ async function cppRun(prog, io){
   }
 }
 
-/* ---------------- go / g++ / gcc 命令 ---------------- */
-def('go', 'Go 假模拟: go run FILE.go | go build FILE.go | go version', async (a, io) => {
+/* ---------------- go / g++ / gcc 命令 (真实优先, 离线回退) ---------------- */
+def('go', 'Go 真实编译 (官方服务): go run FILE.go | go build FILE.go | go version', async (a, io) => {
   if(!a.length || a[0] === 'help'){
-    io.w('用法: go run FILE.go — 编译并运行 · go build FILE.go — 生成可执行文件 · go version\n');
+    io.w('用法: go run FILE.go — 官方编译服务真实运行 · go build FILE.go — 编译检查并生成 ./ 产物 · go version\n');
     return 0;
   }
-  if(a[0] === 'version'){ io.w('go version go1.22.5 (samjs 假模拟) linux/amd64\n'); return 0; }
-  if(a[0] === 'env'){ io.w('GOOS="linux"\nGOARCH="amd64"\nGOVERSION="go1.22.5 (simulated)"\n'); return 0; }
+  if(a[0] === 'version'){ io.w('go version go1.23 (官方编译服务 play.golang.org · 真实) linux/amd64\n'); return 0; }
+  if(a[0] === 'env'){ io.w('GOOS="linux"\nGOARCH="amd64"\nGOVERSION="go1.23 (官方编译服务)"\n'); return 0; }
   if(a[0] === 'run' || a[0] === 'build'){
     const f = a.find(x => x.endsWith('.go'));
     if(!f){ io.e('go: 没有找到 .go 文件参数\n'); return 2; }
     const src = FS.read(f, S.cwd);
     if(src === null){ io.e('go: ' + f + ': 没有那个文件或目录\n'); return 2; }
     const base = FS.norm(f, S.cwd).split('/').pop();
+    const srcAbs = FS.norm(f, S.cwd);
+    if(a[0] === 'build'){
+      const r = await Runtimes.run('gocheck', {code: src});
+      if(!r.fallback){
+        if(r.stopped) return 130;
+        if(!r.ok) return 1;
+        const oIdx = a.indexOf('-o');
+        const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
+        FS.writeExec(out, 'goreal', srcAbs, S.cwd);
+        io.w(A.gray + '(编译检查通过 · 产物 ' + out + ' 由官方服务真实执行)' + A.R + '\n');
+        return 0;
+      }
+      io.e(A.gray + '[真实编译服务不可用 (' + r.reason + ') — 回退内置模拟检查]' + A.R + '\n');
+      let prog;
+      try{ prog = goParse(src); }
+      catch(e){
+        if(e && e.__goerr){
+          io.e('# command-line-arguments\n' + base + ':' + e.__goerr.line + ':' + e.__goerr.col + ': ' + e.__goerr.msg + '\n');
+          return 1;
+        }
+        io.e('go: 内部错误: ' + (e && e.message || e) + '\n');
+        return 1;
+      }
+      const oIdx = a.indexOf('-o');
+      const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
+      FS.writeExec(out, 'go', srcAbs, S.cwd);
+      return 0;
+    }
+    const r = await Runtimes.run('go', {code: src});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+    io.e(A.gray + '[真实 Go 编译服务不可用 (' + r.reason + ') — 已回退内置模拟解释器 (常用语法子集)]' + A.R + '\n');
     let prog;
     try{ prog = goParse(src); }
     catch(e){
@@ -3961,54 +4089,353 @@ def('go', 'Go 假模拟: go run FILE.go | go build FILE.go | go version', async 
       io.e('go: 内部错误: ' + (e && e.message || e) + '\n');
       return 1;
     }
-    if(a[0] === 'build'){
-      const oIdx = a.indexOf('-o');
-      const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
-      FS.writeExec(out, 'go', FS.norm(f, S.cwd), S.cwd);
-      return 0;
-    }
     try{ await goRun(prog, io); return 0; }
     catch(x){
       if(x && x.__panic){
-        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + FS.norm(f, S.cwd) + ':' + (x.__panic.line || 1) + ' +0x1a\n');
+        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + srcAbs + ':' + (x.__panic.line || 1) + ' +0x1a\n');
         return 2;
       }
       io.e('go: 内部错误: ' + (x && x.message || x) + '\n');
       return 1;
     }
   }
-  io.e('go: 未知子命令 "' + a[0] + '" (模拟支持: run / build / version / env)\n');
+  io.e('go: 未知子命令 "' + a[0] + '" (支持: run / build / version / env)\n');
   return 2;
 });
 async function cppBuildCmd(a, io){
   if(a[0] === '--version' || a[0] === '-v'){
-    io.w('g++ (SamJS 假模拟) 13.2.0 — 常用语法子集\n'); return 0;
+    io.w('g++ 13.2.0 (真实编译 · godbolt.org 执行服务) — 完整 C++20: STL/模板/类/异常\n离线回退: 内置子集编译器 (常用语法)\n');
+    return 0;
   }
   const src = a.find(x => /\.(cpp|cc|cxx|c)$/i.test(x));
   if(!src){ io.e('g++: fatal error: 没有输入文件\ncompilation terminated.\n'); return 1; }
   const srcText = FS.read(src, S.cwd);
-  const base = FS.norm(src, S.cwd).split('/').pop();
   if(srcText === null){
     io.e('g++: error: ' + src + ': 没有那个文件或目录\ncompilation terminated.\n');
     return 1;
   }
-  let prog;
-  try{ prog = cppParse(srcText); }
-  catch(e){
-    if(e && e.__cpperr){
-      io.e(base + ': In function \'' + (e.__cpperr.func || '<global>') + '\':\n' + base + ':' + e.__cpperr.line + ':' + e.__cpperr.col + ': error: ' + e.__cpperr.msg + '\ncompilation terminated due to -Wfatal-errors.\n');
-      return 1;
-    }
-    io.e('g++: 内部错误: ' + (e && e.message || e) + '\n');
-    return 1;
+  const r = await Runtimes.run('cppcheck', {code: srcText, fileName: FS.norm(src, S.cwd).split('/').pop()});
+  if(!r.fallback){
+    if(r.stopped) return 130;
+    if(!r.ok) return 1;
+    const oIdx = a.indexOf('-o');
+    const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : 'a.out';
+    FS.writeExec(out, 'cppreal', FS.norm(src, S.cwd), S.cwd);
+    io.w(A.gray + '(真实 g++ 编译通过 · ./ ' + out + ' 真实执行)' + A.R + '\n');
+    return 0;
   }
-  const oIdx = a.indexOf('-o');
-  const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : 'a.out';
-  FS.writeExec(out, 'cpp', FS.norm(src, S.cwd), S.cwd);
+  io.e(A.gray + '[真实 g++ 服务不可用 (' + r.reason + ') — 回退内置模拟编译]' + A.R + '\n');
+  const oIdx2 = a.indexOf('-o');
+  const out2 = oIdx2 >= 0 ? (a[oIdx2 + 1] || 'a.out') : 'a.out';
+  FS.writeExec(out2, 'cpp', FS.norm(src, S.cwd), S.cwd);
   return 0;
 }
-def('g++', 'C++ 假模拟: g++ FILE.cpp -o NAME 然后 ./NAME', async (a, io) => cppBuildCmd(a, io));
-def('gcc', 'C 假模拟 (按 C++ 子集处理): gcc FILE.c -o NAME', async (a, io) => cppBuildCmd(a, io));
+def('g++', '真实编译 C++ (godbolt g++): g++ FILE.cpp -o NAME 然后 ./NAME', async (a, io) => cppBuildCmd(a, io));
+def('gcc', '真实编译 C (按 C++20 处理): gcc FILE.c -o NAME', async (a, io) => cppBuildCmd(a, io));
+
+/* ============================================================
+ * 真实运行时层 (v2)
+ *  - python3 → Pyodide (CPython WASM, 官方发行版, 支持 pip 包导入)
+ *  - g++/gcc → godbolt.org 真实 g++ 13.2 (完整 C++20: STL/模板/类/异常)
+ *  - go      → Go 官方编译服务 play.golang.org/compile (CORS 开放)
+ *  全部运行在 Web Worker: 死循环可 ■停止/Ctrl+C, 不卡界面
+ *  任一运行时不可用 → 自动回退内置模拟解释器 (离线可用)
+ * ============================================================ */
+function workerMain(){
+  let pyodide = null, pyLoading = null;
+  const post = (m) => self.postMessage(m);
+  function loadScript(url){
+    return new Promise((res, rej) => { try{ importScripts(url); res(); }catch(e){ rej(e); } });
+  }
+  function stdinProvider(text){
+    const lines = String(text || '').split('\n');
+    let li = 0;
+    return () => (li < lines.length ? lines[li++] : undefined);
+  }
+  async function ensurePy(){
+    if(pyodide) return pyodide;
+    if(!pyLoading){
+      post({type:'status', text:'正在下载真实 Python 运行时 (Pyodide · CPython WASM, 约 10MB, 首次 10~30 秒)...'});
+      pyLoading = loadScript('https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js')
+        .then(() => self.loadPyodide({indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/'}))
+        .then((p) => {
+          pyodide = p;
+          p.setStdout({batched: (s) => post({type:'out', stream:'out', text: s + '\n'})});
+          p.setStderr({batched: (s) => post({type:'out', stream:'err', text: s + '\n'})});
+          post({type:'status', text:''});
+          return p;
+        });
+    }
+    return pyLoading;
+  }
+  async function goCompile(code, checkOnly){
+    post({type:'status', text:'正在提交到 Go 官方编译服务 (play.golang.org)...'});
+    const res = await fetch('https://play.golang.org/compile', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({version: '2', body: String(code), withVet: 'true'}).toString()
+    });
+    post({type:'status', text:''});
+    if(!res.ok) throw new Error('Go 编译服务 HTTP ' + res.status);
+    const data = await res.json();
+    if(data.Errors){
+      post({type:'out', stream:'err', text: String(data.Errors) + (data.Errors.endsWith('\n') ? '' : '\n')});
+      return false;
+    }
+    if(!checkOnly){
+      for(const ev of (data.Events || [])){
+        post({type:'out', stream: ev.Kind === 'stderr' ? 'err' : 'out', text: ev.Message || ''});
+      }
+    }
+    return true;
+  }
+  function stripA(s){ return String(s).replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''); }
+  async function cppRun(code, stdin, exec, fileName){
+    post({type:'status', text:'正在提交到真实 g++ 编译执行服务 (godbolt.org)...'});
+    const res = await fetch('https://godbolt.org/api/compiler/g132/compile', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+      body: JSON.stringify({
+        source: String(code),
+        options: {
+          userArguments: '-std=c++20 -O1',
+          executeParameters: {args: [], stdin: String(stdin || '')},
+          filters: {execute: !!exec},
+          compilerOptions: {executorRequest: true}
+        }
+      })
+    });
+    post({type:'status', text:''});
+    if(!res.ok) throw new Error('godbolt HTTP ' + res.status);
+    const d = await res.json();
+    const fn = fileName || 'main.cpp';
+    const br = d.buildResult || {};
+    if(br.code !== undefined && br.code !== 0){
+      const errs = (br.stderr || []).map((s) => stripA(s.text || '')).join('');
+      post({type:'out', stream:'err', text: errs.replace(/<source>/g, fn) + (errs.endsWith('\n') ? '' : '\n')});
+      return {ok: false, code: 1};
+    }
+    if(exec){
+      for(const s of (d.stdout || [])){
+        const t = s.text || '';
+        post({type:'out', stream:'out', text: t.endsWith('\n') ? t : t + '\n'});
+      }
+      for(const s of (d.stderr || [])) post({type:'out', stream:'err', text: stripA(s.text || '')});
+      return {ok: true, code: typeof d.code === 'number' ? d.code : 0};
+    }
+    return {ok: true, code: 0};
+  }
+  self.onmessage = async (ev) => {
+    const msg = ev.data || {};
+    try{
+      if(msg.op === 'pyfile' || msg.op === 'pyexpr'){
+        const p = await ensurePy();
+        p.setStdin({stdin: stdinProvider(msg.stdin)});
+        try{ await p.runPythonAsync('import sys; sys.argv = ' + JSON.stringify(msg.argv || ['main.py'])); }catch(e){}
+        if(msg.op === 'pyfile'){
+          try{ await p.loadPackagesFromImports(msg.code); }catch(e){ /* 缺包错误由真正运行时报告 */ }
+        }
+        try{
+          const r = await p.runPythonAsync(msg.code);
+          if(msg.op === 'pyexpr' && r !== undefined && r !== null){
+            post({type:'out', stream:'out', text: (typeof r.toString === 'function' ? r.toString() : String(r)) + '\n'});
+          }
+          if(r && typeof r.destroy === 'function'){ try{ r.destroy(); }catch(e){} }
+          post({type:'done', ok:true, code:0});
+        }catch(e){
+          post({type:'out', stream:'err', text: (e.message || String(e)) + (/\n$/.test(e.message || '') ? '' : '\n')});
+          post({type:'done', ok:false, code:1});
+        }
+        return;
+      }
+      if(msg.op === 'cpp' || msg.op === 'cppcheck'){
+        const r = await cppRun(msg.code, msg.stdin, msg.op === 'cpp', msg.fileName);
+        post({type:'done', ok: r.ok, code: r.code});
+        return;
+      }
+      if(msg.op === 'go' || msg.op === 'gocheck'){
+        const ok = await goCompile(msg.code, msg.op === 'gocheck');
+        post({type:'done', ok, code: ok ? 0 : 1});
+        return;
+      }
+      post({type:'done', ok:false, code:2});
+    }catch(e){
+      post({type:'fallback', reason: (e && e.message || String(e))});
+    }
+  };
+}
+
+/* ---------------- 主线程运行时管理 ---------------- */
+const RT_URL = {pyodide: 'v0.26.4', cm: '5.65.16'};
+const Runtimes = {
+  worker: null, busy: false, onDone: null, fellback: false, fbReason: '',
+  supported(){
+    return typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined'
+      && typeof document !== 'undefined';
+  },
+  ensure(){
+    if(this.worker) return this.worker;
+    const blob = new Blob(['(' + workerMain.toString() + ')();'], {type: 'application/javascript'});
+    this.worker = new Worker(URL.createObjectURL(blob));
+    this.worker.onmessage = (ev) => Runtimes.onmsg(ev.data);
+    this.worker.onerror = () => Runtimes.onmsg({type:'fallback', reason:'Worker 启动失败'});
+    return this.worker;
+  },
+  onmsg(m){
+    if(!m || typeof m !== 'object') return;
+    if(m.type === 'status'){ setRtStatus(m.text); return; }
+    if(m.type === 'out'){
+      Term.write(m.stream === 'err' ? A.red + m.text + A.R : m.text);
+      try{ const w = document.getElementById('termwrap'); w.scrollTop = w.scrollHeight; }catch(e){}
+      return;
+    }
+    if(m.type === 'fallback'){
+      this.fellback = true;
+      this.fbReason = m.reason || '网络不可用';
+      setRtStatus('');
+      this.busy = false;
+      updateStopBtn();
+      const cb2 = this.onDone;
+      this.onDone = null;
+      if(cb2) cb2({ok: false, code: 1});
+      return;
+    }
+    if(m.type === 'done'){
+      setRtStatus('');
+      this.busy = false;
+      updateStopBtn();
+      const cb = this.onDone;
+      this.onDone = null;
+      if(cb) cb(m);
+      return;
+    }
+  },
+  run(op, payload){
+    if(this.busy) return Promise.resolve({fallback: true, reason: '已有程序在运行 (■停止 或 Ctrl+C 中止)'});
+    if(!this.supported()) return Promise.resolve({fallback: true, reason: '环境无 Web Worker'});
+    let w;
+    try{ w = this.ensure(); }
+    catch(e){ return Promise.resolve({fallback: true, reason: (e && e.message || 'Worker 创建失败')}); }
+    this.fellback = false;
+    this.fbReason = '';
+    return new Promise((resolve) => {
+      this.onDone = (m) => resolve(this.fellback
+        ? {fallback: true, reason: this.fbReason, ok: false, code: 1}
+        : {ok: !!m.ok, code: m.code || 0});
+      this.busy = true;
+      updateStopBtn();
+      w.postMessage(Object.assign({op}, payload || {}));
+    });
+  },
+  stop(){
+    if(!this.busy) return;
+    const cb = this.onDone;
+    this.onDone = null;
+    this.busy = false;
+    if(this.worker){ this.worker.terminate(); this.worker = null; }
+    setRtStatus('');
+    updateStopBtn();
+    Term.write(A.byellow + '^C (已终止运行中的程序)' + A.R + '\n');
+    if(cb) cb({stopped: true});
+  },
+  wireUI(){
+    try{
+      const bar = document.getElementById('toolbar');
+      if(bar && !document.getElementById('btn-stop')){
+        const sep = document.createElement('span');
+        sep.className = 'sep';
+        sep.textContent = '│';
+        bar.appendChild(sep);
+        const bStd = document.createElement('button');
+        bStd.id = 'btn-stdin';
+        bStd.textContent = 'stdin';
+        bStd.title = '程序标准输入 — input() / cin >> / scanf 从这里读取 (先填好再运行)';
+        bStd.addEventListener('click', () => {
+          const p = document.getElementById('stdin-panel');
+          if(p){ p.hidden = !p.hidden; if(!p.hidden){ const t = document.getElementById('stdin-ta'); if(t) t.focus(); } }
+        });
+        bar.appendChild(bStd);
+        const bStop = document.createElement('button');
+        bStop.id = 'btn-stop';
+        bStop.textContent = '■ 停止';
+        bStop.title = '终止正在运行的程序 (Ctrl+C 亦可)';
+        bStop.style.display = 'none';
+        bStop.addEventListener('click', () => Runtimes.stop());
+        bar.appendChild(bStop);
+      }
+      const kb = document.getElementById('kb');
+      if(kb) kb.addEventListener('keydown', (e) => {
+        if((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C') && Runtimes.busy){
+          e.preventDefault();
+          Runtimes.stop();
+        }
+      });
+      ensureCodeMirror();
+    }catch(e){}
+  }
+};
+function updateStopBtn(){
+  try{
+    const b = document.getElementById('btn-stop');
+    if(b) b.style.display = Runtimes.busy ? '' : 'none';
+  }catch(e){}
+}
+function setRtStatus(text){
+  try{
+    const el = document.getElementById('rt-status');
+    if(!el) return;
+    el.hidden = !text;
+    el.textContent = text ? '⏳ ' + text : '';
+  }catch(e){}
+}
+function getStdinText(){
+  try{
+    const t = document.getElementById('stdin-ta');
+    return t && t.value ? t.value : '';
+  }catch(e){ return ''; }
+}
+
+/* ---------------- CodeMirror 编辑器 (CDN, 降级 textarea) ---------------- */
+const CM_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/codemirror/' + RT_URL.cm;
+function cmTag(url, isCss){
+  return new Promise((res) => {
+    let el;
+    if(isCss){
+      el = document.createElement('link');
+      el.rel = 'stylesheet';
+      el.href = url;
+    } else {
+      el = document.createElement('script');
+      el.src = url;
+    }
+    el.onload = () => res(true);
+    el.onerror = () => res(false);
+    document.head.appendChild(el);
+  });
+}
+function ensureCodeMirror(){
+  if(typeof document === 'undefined') return Promise.resolve(false);
+  if(window.CodeMirror) return Promise.resolve(true);
+  if(!ensureCodeMirror._p){
+    ensureCodeMirror._p = (async () => {
+      cmTag(CM_BASE + '/codemirror.min.css', true);
+      if(!await cmTag(CM_BASE + '/codemirror.min.js')) return false;
+      await cmTag(CM_BASE + '/mode/python/python.min.js');
+      await cmTag(CM_BASE + '/mode/go/go.min.js');
+      await cmTag(CM_BASE + '/mode/clike/clike.min.js');
+      await cmTag(CM_BASE + '/mode/markdown/markdown.min.js');
+      return !!window.CodeMirror;
+    })();
+  }
+  return ensureCodeMirror._p;
+}
+function cmModeFor(path){
+  if(/\.py$/i.test(path)) return 'text/x-python';
+  if(/\.go$/i.test(path)) return 'go';
+  if(/\.(cpp|cc|cxx|c|h|hpp)$/i.test(path)) return 'text/x-c++src';
+  if(/\.(md|markdown)$/i.test(path)) return 'markdown';
+  return 'text/plain';
+}
 
 /* ---------------- 示例文件 ---------------- */
 const PY_HELLO = [
@@ -4026,7 +4453,7 @@ const PY_HELLO = [
 'nums.sort()',
 'print("sorted:", nums, "sum:", sum(nums))',
 '',
-'info = {"os": "SamJS Linux", "lang": "python3 模拟"}',
+'info = {"os": "SamJS Linux", "lang": "CPython/Pyodide"}',
 'for k, v in info.items():',
 '    print(f"  {k}: {v}")',
 '',
@@ -4056,7 +4483,7 @@ const PY_FIB = [
 ''
 ].join('\n');
 const GO_HELLO = [
-'// hello.go — SamJS Go 模拟解释器示例',
+'// hello.go — 官方编译服务真实运行 (play.golang.org)',
 'package main',
 '',
 'import "fmt"',
@@ -4066,7 +4493,7 @@ const GO_HELLO = [
 '}',
 '',
 'func main() {',
-'\tfmt.Println("Hello from Go (simulated)!")',
+'\tfmt.Println("Hello from Go (real compiler)!")',
 '\tsum := 0',
 '\tfor i := 1; i <= 10; i++ {',
 '\t\tsum += i',
@@ -4084,7 +4511,7 @@ const GO_HELLO = [
 ''
 ].join('\n');
 const CPP_HELLO = [
-'// hello.cpp — SamJS C++ 模拟解释器示例',
+'// hello.cpp — 真实 g++ 13.2 编译执行 (godbolt.org)',
 '#include <iostream>',
 '#include <vector>',
 '#include <string>',
@@ -4095,7 +4522,7 @@ const CPP_HELLO = [
 '}',
 '',
 'int main() {',
-'    cout << "Hello from C++ (simulated)!" << endl;',
+'    cout << "Hello from C++ (real semantics)!" << endl;',
 '    int sum = 0;',
 '    for (int i = 1; i <= 10; i++) {',
 '        sum += i;',
@@ -4107,20 +4534,125 @@ const CPP_HELLO = [
 '    nums.push_back(8);',
 '    cout << "size = " << nums.size() << ", square(6) = " << square(6) << endl;',
 '    string lang = "cpp";',
-'    cout << "lang: " << lang + " (simulated)" << endl;',
+'    cout << "lang: " << lang + " (real)" << endl;',
+'    return 0;',
+'}',
+''
+].join('\n');
+const PY_REAL = [
+'# real_py.py — 真实 CPython (Pyodide) 能力演示: 类/异常/标准库/推导式',
+'# 注: 离线回退的内置模拟解释器不支持这些特性, 会明确报错',
+'import hashlib, json',
+'',
+'class Animal:',
+'    def __init__(self, name, sound):',
+'        self.name = name',
+'        self.sound = sound',
+'',
+'    def speak(self):',
+'        return f"{self.name} 说: {self.sound}"',
+'',
+'zoo = [Animal("猫", "喵"), Animal("狗", "汪")]',
+'for a in zoo:',
+'    print(a.speak())',
+'',
+'try:',
+'    1 / 0',
+'except ZeroDivisionError as e:',
+'    print("捕获异常:", e)',
+'',
+'print("md5(samjs) =", hashlib.md5(b"samjs").hexdigest())',
+'print(json.dumps({"os": "SamJS Linux", "engine": "CPython WASM"}, ensure_ascii=False))',
+'',
+'def primes(n):',
+'    return [x for x in range(2, n) if all(x % p for p in range(2, int(x ** 0.5) + 1))]',
+'',
+'print("100以内素数:", primes(100))',
+''
+].join('\n');
+const GO_REAL = [
+'// real_go.go — 官方 Go 编译器能力演示: map/sort/strings (需联网)',
+'package main',
+'',
+'import (',
+'\t"fmt"',
+'\t"sort"',
+'\t"strings"',
+')',
+'',
+'func wordFreq(s string) map[string]int {',
+'\tm := map[string]int{}',
+'\tfor _, w := range strings.Fields(s) {',
+'\t\tm[w]++',
+'\t}',
+'\treturn m',
+'}',
+'',
+'func main() {',
+'\tfreq := wordFreq("go is fun go is fast")',
+'\tkeys := []string{}',
+'\tfor k := range freq {',
+'\t\tkeys = append(keys, k)',
+'\t}',
+'\tsort.Strings(keys)',
+'\tfor _, k := range keys {',
+'\t\tfmt.Printf("%-6s %d\\n", k, freq[k])',
+'\t}',
+'\tvar b strings.Builder',
+'\tb.WriteString("real ")',
+'\tb.WriteString("go compiler")',
+'\tfmt.Println(b.String())',
+'}',
+''
+].join('\n');
+const CPP_REAL = [
+'// real_cpp.cpp — 真实 g++ 13.2 编译执行 (godbolt.org): 完整 C++20/STL, 需联网',
+'#include <algorithm>',
+'#include <iostream>',
+'#include <map>',
+'#include <string>',
+'#include <vector>',
+'using namespace std;',
+'',
+'class Counter {',
+'    int value;',
+'public:',
+'    Counter(int v) : value(v) {}',
+'    void inc() { value++; }',
+'    int get() const { return value; }',
+'};',
+'',
+'int main() {',
+'    vector<string> langs = {"python3", "go", "c++"};',
+'    sort(langs.begin(), langs.end());',
+'    map<string, int> m;',
+'    m["samjs"] = 2026;',
+'    Counter c(41);',
+'    c.inc();',
+'    cout << "count = " << c.get() << endl;',
+'    for (const auto& s : langs) cout << "lang: " << s << endl;',
+'    cout << "map[samjs] = " << m["samjs"] << endl;',
+'    string s = "real";',
+'    s += " g++ 13.2 (STL)";',
+'    cout << s << endl;',
 '    return 0;',
 '}',
 ''
 ].join('\n');
 const WELCOME_MD = [
-'# SamJS Linux',
+'# SamJS Linux v2',
 '',
-'纯浏览器模拟的 Linux 终端, python3 / go run / g++ 由内置 JS 解释器"假模拟"执行。',
+'浏览器里的 Linux 终端 + **真实编译运行**:',
 '',
-'- 示例: python3 hello.py · python3 fib.py · go run hello.go',
-'- C++:  g++ hello.cpp -o hello 然后 ./hello',
-'- 编辑: nano hello.py (改完保存即可运行)',
-'- 帮助: help',
+'- python3 = 真实 CPython (Pyodide WASM, 支持 import numpy 等包)',
+'- go run  = Go 官方编译服务 (play.golang.org, 完整 Go 语言)',
+'- g++    = 真实 g++ 13.2 (godbolt.org, 完整 C++20/STL)',
+'- 离线时自动回退到内置模拟解释器 (常用语法子集)',
+'',
+'- stdin:  工具栏 stdin 面板 → input()/cin >> 从这里读',
+'- 停止:   死循环用 ■停止 或 Ctrl+C 中止 (Web Worker)',
+'- 示例:  python3 hello.py · python3 real_py.py · go run real_go.go · g++ real_cpp.cpp -o rc && ./rc',
+'- 编辑:  nano real_py.py (代码高亮)',
 '',
 '仓库: https://github.com/samaidev/samjslinux',
 ''
@@ -4131,13 +4663,16 @@ function factoryFS(){
     root: D({
       'hello.py': F(PY_HELLO),
       'fib.py': F(PY_FIB),
+      'real_py.py': F(PY_REAL),
       'hello.go': F(GO_HELLO),
+      'real_go.go': F(GO_REAL),
       'hello.cpp': F(CPP_HELLO),
+      'real_cpp.cpp': F(CPP_REAL),
       'readme.md': F(WELCOME_MD)
     }),
     etc: D({
-      'motd': F('Welcome to SamJS Linux (模拟)\n\n语言模拟: python3 · go run · g++  — 常用语法子集, 不支持的语法会明确报错\n'),
-      'os-release': F('NAME="SamJS Linux"\nVERSION=1.0.0\nPRETTY_NAME="SamJS Linux 1.0.0 (模拟)"\n')
+      'motd': F('Welcome to SamJS Linux v2\n\n真实运行时: python3(Pyodide/CPython) · go(官方编译服务) · g++(godbolt 真 g++ 13.2)\n联网自动使用; 离线回退内置模拟解释器\nstdin 输入: 工具栏 stdin 面板 · 中止运行: ■停止 或 Ctrl+C\n'),
+      'os-release': F('NAME="SamJS Linux"\nVERSION=2.0.0\nPRETTY_NAME="SamJS Linux 2.0.0 (真实+模拟双内核)"\n')
     }),
     tmp: D({}),
     usr: D({bin: D({}), local: D({bin: D({})})}),
@@ -4147,9 +4682,10 @@ function factoryFS(){
 
 /* ---------------- 启动与 UI ---------------- */
 function banner(){
-  Term.write(A.bgreen + '▚▞ SamJS Linux ' + SAM_VERSION + A.R + ' ─ 浏览器里的模拟 Linux 终端\n');
-  Term.write('内核 samsh 5.0 (JS 模拟) · 单文件 · 离线运行 · localStorage 持久化\n');
-  Term.write(A.cyan + '内置假模拟解释器: ' + A.R + 'python3 · go run · g++ (常用语法子集, 不支持的语法会明确报错)\n');
+  Term.write(A.bgreen + '▚▞ SamJS Linux ' + SAM_VERSION + A.R + ' ─ 浏览器里的 Linux 终端 · 真实编译运行\n');
+  Term.write('内核 samsh 5.0 (真实+模拟双内核) · 单文件 · localStorage 持久化\n');
+  Term.write(A.cyan + '真实运行时: ' + A.R + 'python3 → Pyodide/CPython WASM · go → 官方编译服务 · g++ → godbolt 真实 g++ 13.2\n');
+  Term.write(A.gray + '  联网自动使用真实运行时; 离线回退内置模拟 · stdin 面板输入 · ■停止/Ctrl+C 中止运行' + A.R + '\n');
   Term.write('输入 ' + A.bwhite + 'help' + A.R + ' 查看命令 · 点下方按钮直接运行示例 · 仓库: github.com/samaidev/samjslinux\n\n');
 }
 function renderToolbar(){
@@ -4159,12 +4695,12 @@ function renderToolbar(){
     ['neofetch', 'neofetch'],
     ['ls', 'ls'],
     ['sep', null],
-    ['nano hello.py', 'nano hello.py'],
+    ['nano real_py.py', 'nano real_py.py'],
     ['python3 hello.py', 'python3 hello.py'],
-    ['python3 fib.py', 'python3 fib.py'],
+    ['python3 real_py.py', 'python3 real_py.py'],
     ['sep', null],
     ['go run hello.go', 'go run hello.go'],
-    ['g++ hello.cpp -o hello && ./hello', 'g++ hello.cpp -o hello && ./hello'],
+    ['g++ real_cpp.cpp -o rc && ./rc', 'g++ real_cpp.cpp -o rc && ./rc'],
     ['sep', null],
     ['cat readme.md', 'readme'],
     ['clear', '清屏']
@@ -4238,6 +4774,7 @@ function wireUI(){
     if((e.ctrlKey || e.metaKey) && e.key === 's'){ e.preventDefault(); Editor.save(); }
   });
   document.getElementById('hdr-sub').textContent = 'samsh · ' + S.env.USER + '@' + S.env.HOSTNAME;
+  if(typeof Runtimes !== 'undefined' && Runtimes.wireUI) Runtimes.wireUI();
 }
 function boot(){
   Term.init();
@@ -4271,8 +4808,8 @@ if(typeof document !== 'undefined' && typeof document.getElementById === 'functi
 if(typeof globalThis !== 'undefined'){
   globalThis.__SAM = {SAM_VERSION, FS, S, Term, IO, CMDS, def, runLine, execPart, submitLine,
     promptStr, factoryFS, boot, banner, pyRun, pyParse, pyReplLine, goParse, goRun, cppParse, cppRun,
-    shellTokens, PY_HELLO, PY_FIB, GO_HELLO, CPP_HELLO, readStdin, setStdinProvider: (f) => { stdinProvider = f; },
-    Editor};
+    shellTokens, PY_HELLO, PY_FIB, GO_HELLO, CPP_HELLO, PY_REAL, GO_REAL, CPP_REAL, readStdin,
+    setStdinProvider: (f) => { stdinProvider = f; }, Editor, Runtimes, getStdinText};
 }
 </script>
 </body>

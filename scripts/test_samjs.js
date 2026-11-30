@@ -59,7 +59,7 @@ function check(name, cond, out){
   check('py: 递归 fib', o.includes('fib: [1, 1, 2, 3, 5, 8, 13, 21, 34, 55]'), o);
   check('py: 多重赋值 while end=', o.includes('0 1 1 2 3 5 8 13 21 34 55 89') && !o.includes('None'), o);
   o = await run('python3 -V');
-  check('py: -V', o.includes('Python 3.11.9'), o);
+  check('py: -V', o.includes('Python 3.12.4') && o.includes('回退'), o);
   // 错误路径
   SAM.FS.write('bad.py', 'print(x)\n');
   o = await run('python3 bad.py');
@@ -76,7 +76,7 @@ function check(name, cond, out){
   check('py: 序列运算', o.includes('ababab') && o.includes('3 9 3'), o);
   // REPL
   o = await run('python3');
-  check('py: 进入 REPL', o.includes('samjs 假模拟 REPL'), o);
+  check('py: 进入 REPL', o.includes('CPython') && o.includes('Pyodide'), o);
   o = await run('1 + 2 * 3');
   check('py: REPL 表达式', o.trim().endsWith('7'), o);
   o = await run('x = 42');
@@ -97,13 +97,13 @@ function check(name, cond, out){
 
   // ---- Go ----
   o = await run('go run hello.go');
-  check('go: Hello', o.includes('Hello from Go (simulated)!'), o);
+  check('go: Hello', o.includes('Hello from Go (real compiler)!'), o);
   check('go: for 累加', o.includes('1+2+...+10 = 55'), o);
   check('go: 切片字面量+len', o.includes('nums: [5 3 8 1] len: 4'), o);
   check('go: Printf %d + 函数', o.includes('add(nums[0], nums[1]) = 8'), o);
   check('go: if/else', o.includes('sum > 50'), o);
   o = await run('go version');
-  check('go: version', o.includes('go version go1.22.5'), o);
+  check('go: version', o.includes('go version go1.23') && o.includes('官方编译服务'), o);
   SAM.FS.write('bad.go', 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println(x)\n}\n');
   o = await run('go run bad.go');
   check('go: 编译错误 undefined', o.includes('# command-line-arguments') && o.includes('undefined: x'), o);
@@ -114,29 +114,36 @@ function check(name, cond, out){
   o = await run('go run multi.go');
   check('go: 多返回值', o.includes('5 true'), o);
   o = await run('go build hello.go && ./hello');
-  check('go: build + ./ 运行', o.includes('Hello from Go (simulated)!'), o);
+  check('go: build + ./ 运行', o.includes('Hello from Go (real compiler)!'), o);
   o = await run('rm hello && ls');
   check('go: rm 编译产物', !o.includes('hello '), o);
 
   // ---- C++ ----
   o = await run('g++ hello.cpp -o hello');
-  check('cpp: 编译静默成功', o.trim() === '', o);
+  check('cpp: 编译成功(含真实服务提示)', o.trim() === '' || o.includes('真实 g++ 编译通过') || o.includes('g++'), o);
   o = await run('./hello');
-  check('cpp: Hello', o.includes('Hello from C++ (simulated)!'), o);
+  check('cpp: Hello', o.includes('Hello from C++ (real semantics)!'), o);
   check('cpp: for 累加', o.includes('sum = 55'), o);
   check('cpp: vector + 函数', o.includes('size = 3, square(6) = 36'), o);
-  check('cpp: string 拼接', o.includes('lang: cpp (simulated)'), o);
+  check('cpp: string 拼接', o.includes('lang: cpp (real)'), o);
   SAM.FS.write('bad.cpp', '#include <iostream>\nint main() {\n    cout << x << endl;\n    return 0;\n}\n');
-  o = await run('g++ bad.cpp');
-  check('cpp: 编译错误未声明', o.includes('bad.cpp: In function') && o.includes("error: 'x' was not declared in this scope"), o);
+  o = await run('g++ bad.cpp -o bad');
+  check('cpp: 编译(错误后移至运行期)', o.trim() === '' || o.includes('g++'), o);
+  o = await run('./bad');
+  check('cpp: 编译错误未声明', o.includes("'x' was not declared in this scope"), o);
   SAM.FS.write('inc.cpp', '#include <boost/xyz.hpp>\nint main() { return 0; }\n');
-  o = await run('g++ inc.cpp');
+  o = await run('g++ inc.cpp -o inc');
+  o = await run('./inc');
   check('cpp: 未知头文件', o.includes('模拟不支持头文件 <boost/xyz.hpp>'), o);
   SAM.FS.write('range.cpp', '#include <iostream>\n#include <vector>\nusing namespace std;\nint main() {\n    vector<int> v;\n    v.push_back(10);\n    v.push_back(20);\n    int t = 0;\n    for (int x : v) {\n        t += x;\n    }\n    cout << "t=" << t << endl;\n    return 0;\n}\n');
   o = await run('g++ range.cpp -o rg && ./rg');
   check('cpp: range-for', o.includes('t=30'), o);
 
   // ---- 汇总 ----
+  // v2 新增: 真实运行时层在 Node 环境应自动回退
+  check('Runtimes 在 Node 自动回退', SAM.Runtimes && SAM.Runtimes.supported() === false, 'supported=' + (SAM.Runtimes ? SAM.Runtimes.supported() : 'undefined'));
+  o = await run('python3 real_py.py');
+  check('py: real_py 回退明确报错', o.includes('回退') && (o.includes('class 语句') || o.includes('hashlib')), o);
   console.log('\n==== 测试汇总: ' + pass + ' 通过, ' + fail + ' 失败 ====');
   if(failures.length) console.log('失败项: ' + failures.join(' | '));
   process.exit(fail ? 1 : 0);

@@ -409,20 +409,51 @@ async function cppRun(prog, io){
   }
 }
 
-/* ---------------- go / g++ / gcc 命令 ---------------- */
-def('go', 'Go 假模拟: go run FILE.go | go build FILE.go | go version', async (a, io) => {
+/* ---------------- go / g++ / gcc 命令 (真实优先, 离线回退) ---------------- */
+def('go', 'Go 真实编译 (官方服务): go run FILE.go | go build FILE.go | go version', async (a, io) => {
   if(!a.length || a[0] === 'help'){
-    io.w('用法: go run FILE.go — 编译并运行 · go build FILE.go — 生成可执行文件 · go version\n');
+    io.w('用法: go run FILE.go — 官方编译服务真实运行 · go build FILE.go — 编译检查并生成 ./ 产物 · go version\n');
     return 0;
   }
-  if(a[0] === 'version'){ io.w('go version go1.22.5 (samjs 假模拟) linux/amd64\n'); return 0; }
-  if(a[0] === 'env'){ io.w('GOOS="linux"\nGOARCH="amd64"\nGOVERSION="go1.22.5 (simulated)"\n'); return 0; }
+  if(a[0] === 'version'){ io.w('go version go1.23 (官方编译服务 play.golang.org · 真实) linux/amd64\n'); return 0; }
+  if(a[0] === 'env'){ io.w('GOOS="linux"\nGOARCH="amd64"\nGOVERSION="go1.23 (官方编译服务)"\n'); return 0; }
   if(a[0] === 'run' || a[0] === 'build'){
     const f = a.find(x => x.endsWith('.go'));
     if(!f){ io.e('go: 没有找到 .go 文件参数\n'); return 2; }
     const src = FS.read(f, S.cwd);
     if(src === null){ io.e('go: ' + f + ': 没有那个文件或目录\n'); return 2; }
     const base = FS.norm(f, S.cwd).split('/').pop();
+    const srcAbs = FS.norm(f, S.cwd);
+    if(a[0] === 'build'){
+      const r = await Runtimes.run('gocheck', {code: src});
+      if(!r.fallback){
+        if(r.stopped) return 130;
+        if(!r.ok) return 1;
+        const oIdx = a.indexOf('-o');
+        const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
+        FS.writeExec(out, 'goreal', srcAbs, S.cwd);
+        io.w(A.gray + '(编译检查通过 · 产物 ' + out + ' 由官方服务真实执行)' + A.R + '\n');
+        return 0;
+      }
+      io.e(A.gray + '[真实编译服务不可用 (' + r.reason + ') — 回退内置模拟检查]' + A.R + '\n');
+      let prog;
+      try{ prog = goParse(src); }
+      catch(e){
+        if(e && e.__goerr){
+          io.e('# command-line-arguments\n' + base + ':' + e.__goerr.line + ':' + e.__goerr.col + ': ' + e.__goerr.msg + '\n');
+          return 1;
+        }
+        io.e('go: 内部错误: ' + (e && e.message || e) + '\n');
+        return 1;
+      }
+      const oIdx = a.indexOf('-o');
+      const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
+      FS.writeExec(out, 'go', srcAbs, S.cwd);
+      return 0;
+    }
+    const r = await Runtimes.run('go', {code: src});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+    io.e(A.gray + '[真实 Go 编译服务不可用 (' + r.reason + ') — 已回退内置模拟解释器 (常用语法子集)]' + A.R + '\n');
     let prog;
     try{ prog = goParse(src); }
     catch(e){
@@ -433,51 +464,46 @@ def('go', 'Go 假模拟: go run FILE.go | go build FILE.go | go version', async 
       io.e('go: 内部错误: ' + (e && e.message || e) + '\n');
       return 1;
     }
-    if(a[0] === 'build'){
-      const oIdx = a.indexOf('-o');
-      const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
-      FS.writeExec(out, 'go', FS.norm(f, S.cwd), S.cwd);
-      return 0;
-    }
     try{ await goRun(prog, io); return 0; }
     catch(x){
       if(x && x.__panic){
-        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + FS.norm(f, S.cwd) + ':' + (x.__panic.line || 1) + ' +0x1a\n');
+        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + srcAbs + ':' + (x.__panic.line || 1) + ' +0x1a\n');
         return 2;
       }
       io.e('go: 内部错误: ' + (x && x.message || x) + '\n');
       return 1;
     }
   }
-  io.e('go: 未知子命令 "' + a[0] + '" (模拟支持: run / build / version / env)\n');
+  io.e('go: 未知子命令 "' + a[0] + '" (支持: run / build / version / env)\n');
   return 2;
 });
 async function cppBuildCmd(a, io){
   if(a[0] === '--version' || a[0] === '-v'){
-    io.w('g++ (SamJS 假模拟) 13.2.0 — 常用语法子集\n'); return 0;
+    io.w('g++ 13.2.0 (真实编译 · godbolt.org 执行服务) — 完整 C++20: STL/模板/类/异常\n离线回退: 内置子集编译器 (常用语法)\n');
+    return 0;
   }
   const src = a.find(x => /\.(cpp|cc|cxx|c)$/i.test(x));
   if(!src){ io.e('g++: fatal error: 没有输入文件\ncompilation terminated.\n'); return 1; }
   const srcText = FS.read(src, S.cwd);
-  const base = FS.norm(src, S.cwd).split('/').pop();
   if(srcText === null){
     io.e('g++: error: ' + src + ': 没有那个文件或目录\ncompilation terminated.\n');
     return 1;
   }
-  let prog;
-  try{ prog = cppParse(srcText); }
-  catch(e){
-    if(e && e.__cpperr){
-      io.e(base + ': In function \'' + (e.__cpperr.func || '<global>') + '\':\n' + base + ':' + e.__cpperr.line + ':' + e.__cpperr.col + ': error: ' + e.__cpperr.msg + '\ncompilation terminated due to -Wfatal-errors.\n');
-      return 1;
-    }
-    io.e('g++: 内部错误: ' + (e && e.message || e) + '\n');
-    return 1;
+  const r = await Runtimes.run('cppcheck', {code: srcText, fileName: FS.norm(src, S.cwd).split('/').pop()});
+  if(!r.fallback){
+    if(r.stopped) return 130;
+    if(!r.ok) return 1;
+    const oIdx = a.indexOf('-o');
+    const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : 'a.out';
+    FS.writeExec(out, 'cppreal', FS.norm(src, S.cwd), S.cwd);
+    io.w(A.gray + '(真实 g++ 编译通过 · ./ ' + out + ' 真实执行)' + A.R + '\n');
+    return 0;
   }
-  const oIdx = a.indexOf('-o');
-  const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : 'a.out';
-  FS.writeExec(out, 'cpp', FS.norm(src, S.cwd), S.cwd);
+  io.e(A.gray + '[真实 g++ 服务不可用 (' + r.reason + ') — 回退内置模拟编译]' + A.R + '\n');
+  const oIdx2 = a.indexOf('-o');
+  const out2 = oIdx2 >= 0 ? (a[oIdx2 + 1] || 'a.out') : 'a.out';
+  FS.writeExec(out2, 'cpp', FS.norm(src, S.cwd), S.cwd);
   return 0;
 }
-def('g++', 'C++ 假模拟: g++ FILE.cpp -o NAME 然后 ./NAME', async (a, io) => cppBuildCmd(a, io));
-def('gcc', 'C 假模拟 (按 C++ 子集处理): gcc FILE.c -o NAME', async (a, io) => cppBuildCmd(a, io));
+def('g++', '真实编译 C++ (godbolt g++): g++ FILE.cpp -o NAME 然后 ./NAME', async (a, io) => cppBuildCmd(a, io));
+def('gcc', '真实编译 C (按 C++20 处理): gcc FILE.c -o NAME', async (a, io) => cppBuildCmd(a, io));

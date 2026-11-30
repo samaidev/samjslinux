@@ -658,20 +658,11 @@ async function pyRun(src, opts){
     return {code: 1, genv};
   }
 }
-async function pyReplLine(line){
+async function pyReplLineLegacy(line){
   const io = IO;
-  if(line === 'exit()' || line === 'quit()'){
-    S.repl = null; S.pySession = null;
-    io.w(A.gray + '(已退出 Python 模拟 REPL)' + A.R + '\n');
-    return;
-  }
   if(!S.pySession) S.pySession = {genv: pyNewEnv(null), __builtins: null};
   const sess = S.pySession;
   if(!sess.genv.__builtins) sess.genv.__builtins = pyBuiltins(io);
-  if(line.endsWith(':')){
-    io.e('  SyntaxError: 模拟 REPL 只支持单行语句/表达式 (多行块请写入 .py 文件后用 python3 运行)\n');
-    return;
-  }
   try{
     const prog = pyParse(line);
     for(const st of prog.stmts){
@@ -688,22 +679,65 @@ async function pyReplLine(line){
     else io.e('python3: 内部错误: ' + (x && x.message || x) + '\n');
   }
 }
-def('python3', '运行 Python 程序: python3 FILE.py | python3 (进入 REPL) | python3 -V', async (a, io) => {
+async function pyReplExecReal(code){
+  const io = IO;
+  const r = await Runtimes.run('pyexpr', {code, stdin: getStdinText()});
+  if(r.fallback){
+    io.e(A.gray + '[' + r.reason + ' — REPL 已回退到内置模拟 (仅单行)]' + A.R + '\n');
+    const sess = S.pySession;
+    if(!sess.genv) sess.genv = pyNewEnv(null);
+    for(const l of code.split('\n')){
+      const t = l.trim();
+      if(t && !t.endsWith(':')) await pyReplLineLegacy(t);
+    }
+    return;
+  }
+  if(r.stopped){ S.repl = null; S.pySession = null; io.w('^C (已终止)\n'); return; }
+  if(!r.ok) io.w(A.gray + '(输入 exit() 退出)' + A.R + '\n');
+}
+async function pyReplLine(line){
+  const io = IO;
+  if(line === 'exit()' || line === 'quit()'){
+    S.repl = null; S.pySession = null;
+    io.w(A.gray + '(已退出 Python REPL)' + A.R + '\n');
+    return;
+  }
+  if(!S.pySession) S.pySession = {pending: [], genv: pyNewEnv(null)};
+  const sess = S.pySession;
+  if(!sess.pending) sess.pending = [];
+  if(sess.pending.length){
+    // 多行续行模式: 空行结束并执行整块
+    if(line === ''){
+      const block = sess.pending.join('\n');
+      sess.pending = [];
+      await pyReplExecReal(block);
+    } else {
+      sess.pending.push(line);
+    }
+    return;
+  }
+  if(/:\s*(#.*)?$/.test(line)){ sess.pending = [line]; return; }
+  await pyReplExecReal(line);
+}
+def('python3', '真实运行 Python: python3 FILE.py (Pyodide/CPython) | python3 (REPL) | python3 -V', async (a, io) => {
   if(!a.length){
     S.repl = 'py';
-    S.pySession = {genv: pyNewEnv(null)};
-    S.pySession.genv.__builtins = pyBuiltins(io);
-    io.w(A.bwhite + 'Python 3.11.9 (samjs 假模拟 REPL)' + A.R + ' — 输入 exit() 退出; 多行块请写入文件运行\n');
+    S.pySession = {pending: [], genv: pyNewEnv(null)};
+    io.w(A.bwhite + 'Python 3.12 (CPython · Pyodide WASM · 真实运行)' + A.R + ' — exit() 退出;\n行尾以 : 结尾进入续行, 空行执行整块 (支持 def/class/try)\n');
     return 0;
   }
   if(a[0] === '-V' || a[0] === '--version'){
-    io.w('Python 3.11.9 (SamJS 假模拟解释器 · 常用语法子集)\n');
+    io.w('Python 3.12.4 (Pyodide · 真实 CPython WASM)\n离线回退: 内置模拟解释器 (常用语法子集)\n');
     return 0;
   }
   const f = a.find(x => !x.startsWith('-')) || a[0];
   const src = FS.read(f, S.cwd);
   if(src === null){ io.e("python3: can't open file '" + f + "': 没有那个文件或目录\n"); return 2; }
-  const r = await pyRun(src, {io, fileName: FS.norm(f, S.cwd).split('/').pop()});
-  return r.code;
+  const pyArgs = [FS.norm(f, S.cwd).split('/').pop()].concat(a.filter(x => !x.startsWith('-')).slice(1));
+  const r = await Runtimes.run('pyfile', {code: src, stdin: getStdinText(), argv: pyArgs});
+  if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+  io.e(A.gray + '[' + r.reason + ' — 已回退到内置模拟解释器]' + A.R + '\n');
+  const rr = await pyRun(src, {io, fileName: FS.norm(f, S.cwd).split('/').pop()});
+  return rr.code;
 });
 def('python', 'python3 的等价别名', async (a, io) => CMDS.python3.fn(a, io));
