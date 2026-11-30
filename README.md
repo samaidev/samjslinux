@@ -1,63 +1,68 @@
-# SamJS Linux — 浏览器里的模拟 Linux 终端
+# SamJS Linux — 浏览器里的 Linux 终端 + 真实编译运行
 
-samaidev/samjslinux 收录两个纯浏览器模拟项目，均为**单文件、无依赖、离线运行**：
+samaidev/samjslinux 收录两个纯浏览器模拟项目：
 
 | 文件 | 说明 |
 | --- | --- |
-| **samjs-linux.html** | ⭐ 主打项目：模拟 Linux 终端，**内置 python3 / go run / g++ "假模拟"解释器**，可直接"运行"三种语言的常用语法子集 |
-| alpine-js.html | Alpine Linux 3.20 风格模拟器：busybox ash shell、VFS、/proc、100+ 命令、apk 包管理（不含语言解释器） |
+| **samjs-linux.html** (v2) | ⭐ 主打：模拟 Linux 终端 + **三种语言真实编译运行**（Pyodide / Go 官方服务 / godbolt 真 g++），单文件 |
+| alpine-js.html | Alpine Linux 3.20 风格模拟器：busybox ash shell、VFS、/proc、100+ 命令、apk 包管理 |
 
-## SamJS Linux (samjs-linux.html)
+## SamJS Linux v2 — 真实运行时
 
-浏览器打开即用，无需服务器。点工具栏按钮可直接运行示例。
+浏览器打开即用。**联网时自动使用真实编译器/运行时；离线自动回退到内置模拟解释器**（常用语法子集，明确报错）。
 
 ```console
-sam@samjs:~$ python3 hello.py
-Hello, SamJS!
-[1] Hello, Alpine!
-...
-sam@samjs:~$ go run hello.go
-Hello from Go (simulated)!
-1+2+...+10 = 55
-sam@samjs:~$ g++ hello.cpp -o hello && ./hello
-Hello from C++ (simulated)!
-sum = 55
+sam@samjs:~$ python3 real_py.py          # 真实 CPython (Pyodide WASM)
+猫 说: 喵
+捕获异常: division by zero
+md5(samjs) = 71611113886d733e7961cb27020e70c3
+100以内素数: [2, 3, 5, 7, ..., 89, 97]
+
+sam@samjs:~$ go run real_go.go           # Go 官方编译服务 (play.golang.org)
+go     2
+is     2
+real go compiler
+
+sam@samjs:~$ g++ real_cpp.cpp -o rc && ./rc   # 真实 g++ 13.2 (godbolt.org)
+count = 42
+lang: c++
+map[samjs] = 2026
+real g++ 13.2 (STL)
 ```
 
-### 语言模拟范围（假模拟 = 内置 JS 解释器执行常用语法子集）
+### 三种语言的真实能力
 
-- **python3**：变量/四则、f-string、if-elif-else、for/while、def 函数（递归）、列表/字典/元组、
-  `print(len/sum/sorted/max/min/int/float/str/range...)`、字符串与列表/字典常用方法、`math`/`random` 模块、
-  `input()` 交互、REPL（`python3` 直接进入）；`class`/`try`/`lambda` 等不支持 → 明确报错
-- **go**：package main、`import fmt/math/strings/strconv`、func（含多返回值）、`:=`/var/const、
-  for 三种形式 + range、if-else、switch、切片与 map 字面量、`fmt.Println/Printf/Sprintf`；
-  **编译期检查未定义变量**，报错格式与真 Go 一致（`./x.go:5:2: undefined: y`）；goroutine/指针/struct 不支持
-- **g++**：`#include`(iostream/string/vector/cmath...)、using namespace std、函数/递归、`cout <<`/`cin >>`、
-  if/for/while/range-for、`vector`/`string` 常用方法、`to_string/stoi/sqrt/max...`；
-  **编译期检查未声明变量**，报错格式仿 g++（`x.cpp:5:3: error: 'y' was not declared in this scope`）；
-  编译产物可 `./hello` 运行；class/指针/模板不支持
+- **python3 = Pyodide (CPython WASM)**：完整 CPython——类/异常/装饰器/推导式/生成器、hashlib/json/datetime 等标准库、`import numpy` 等第三方包（自动下载）、`input()` 交互、多行 REPL（行尾 `:` 续行）
+- **go = Go 官方编译服务**：完整 Go 语言——goroutine/channel/defer/interface/泛型/全部标准库；编译错误与真 Go 完全一致
+- **g++ = godbolt.org 真 g++ 13.2**：完整 C++20——STL 容器/模板/类/lambda/异常；`cin >>` 从 stdin 面板读取；编译错误为 g++ 原文
 
-### 其它命令
+### 终端功能
 
-`ls cd pwd cat echo mkdir rm cp mv grep wc nano(模拟编辑器) neofetch uname date history help clear reset` 等；
-支持 `>`/`>>` 重定向与 `&&` 连接；文件系统存 localStorage，"重置"恢复出厂示例。
+- **stdin 面板**：工具栏 `stdin` 按钮 → 程序的 `input()` / `cin >>` / `scanf` 从这里逐行读取
+- **■停止 / Ctrl+C**：所有真实运行时跑在 Web Worker 里，死循环可一键终止，不卡界面
+- **nano**：CodeMirror 语法高亮编辑器（Python/Go/C++/Markdown），降级为纯文本
+- 文件系统存 localStorage；`>`/`>>` 重定向、`&&` 连接、40+ shell 命令、neofetch
+- 工具栏一键运行示例；`help` 查看全部命令；`reset` 恢复出厂
 
 ### 运行测试
 
-48 项 Node 逻辑测试（三种解释器 + 文件系统 + 错误路径）全部通过：
+51 项 Node 逻辑测试（三种解释器回退路径 + 文件系统 + 错误处理）全部通过：
 
 ```bash
 node scripts/test_samjs.js
 ```
 
+浏览器端到端验证：Pyodide（类/异常/hashlib）、g++（STL+stdin+编译错误）、Go（map/sort/strings.Builder）、■停止、CodeMirror 均实测通过。
+
 ## Alpine JS (alpine-js.html)
 
-- busybox ash 风格 shell：管道、重定向、`&&`/`||`、命令替换、glob、后台任务
+- busybox ash 风格 shell：管道、重定向、命令替换、glob、后台任务
 - 虚拟文件系统：目录/文件/符号链接，localStorage 持久化，快照导出/导入
 - 动态 /proc /dev /sys，100+ 内置命令，本地 apk 软件仓库
-- 登录提示符后输入 `root` 回车进入；`help` 查看命令
+- 登录提示符后输入 `root` 回车进入
 
 ## 使用注意
 
-- 两个页面均为纯前端模拟，网络命令（ping/wget 等）为模拟实现
-- 状态保存在浏览器 localStorage，清除浏览器数据或点"重置"可恢复出厂
+- 真实运行时首次加载：python3 需下载 Pyodide（约 10MB，10~30 秒），g++/go 走网络 API（秒级）
+- 三个服务均为公开免费服务（jsdelivr CDN / play.golang.org / godbolt.org），代码会提交给对应服务执行，请勿粘贴敏感信息
+- 清除浏览器数据或点"重置"可恢复出厂文件系统
