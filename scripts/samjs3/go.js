@@ -1853,8 +1853,12 @@ GoInterp.prototype.eval = async function(e, env){
     }
     case 'un': {
       if(e.op === '&'){
-        // 取地址: ident / sel / index
+        // 取地址: ident / sel / index / 复合字面量(&T{...})
         const x = e.e;
+        if(x.t === 'complit' || x.t === 'braceinit'){
+          const obj = await this.eval(x, env);
+          return new GPtr(new Cell(obj));
+        }
         if(x.t === 'ident'){
           const c = env.cell(x.name, true);
           return new GPtr(c);

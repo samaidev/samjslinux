@@ -656,6 +656,7 @@ function parsePy(toks){
       if(at('(')){
         const line = next().line;
         const args = [], kwargs = [], stars = [];
+        let genDone = false;
         while(!at(')')){
           if(at('*') || at('**')){
             const st = next().t;
@@ -664,11 +665,22 @@ function parsePy(toks){
           } else if(at('NAME') && toks[p+1].t === '=' && toks[p+2].t !== '='){
             const k = next().v; next();
             kwargs.push([k, parseExpr()]);
-          } else args.push(parseExpr());
+          } else {
+            const a0 = parseExpr();
+            if(at('for')){
+              // 生成器表达式作为唯一实参: sum(x*x for x in xs)
+              const clauses = parseCompClauses();
+              expect(')');
+              args.push({t: 'genexp', elt: a0, clauses, line});
+              genDone = true;
+              break;
+            }
+            args.push(a0);
+          }
           if(at(',')){ next(); continue; }
           break;
         }
-        expect(')');
+        if(!genDone) expect(')');
         e = {t: 'call', f: e, args, kwargs, stars, line};
         continue;
       }

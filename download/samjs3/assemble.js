@@ -5,13 +5,14 @@ const path = require('path');
 const dir = __dirname;
 const py = fs.readFileSync(path.join(dir, 'py.js'), 'utf8');
 const go = fs.readFileSync(dir + '/go.js', 'utf8');
+const cpp = fs.readFileSync(dir + '/cpp.js', 'utf8');
 const boot = fs.readFileSync(dir + '/workerboot.js', 'utf8');
 const ui = fs.readFileSync(dir + '/main_ui.js', 'utf8');
 
 const html = [
   '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n<meta charset="UTF-8">',
   '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
-  '<title>SamJS 自研引擎 v3 — 手写 Py/Go 解释器 · 零依赖离线</title>',
+  '<title>SamJS 自研引擎 v3 — 手写 Py/Go/C++ 解释器 · 零依赖离线</title>',
   '<style>\n*{box-sizing:border-box}\nhtml,body{margin:0;padding:0;height:100%}',
   'body{display:flex;flex-direction:column;height:100dvh;overflow:hidden;background:#0b0f0d;color:#d7dad2;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(11px,2.7vw,14px);line-height:1.5}',
   'header{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#0f3d2e;color:#fff;padding:6px 10px}',
@@ -26,7 +27,7 @@ const html = [
   '#toolbar{flex:0 0 auto;display:flex;gap:6px;overflow-x:auto;background:#0d1512;padding:6px 8px;scrollbar-width:none}',
   '#toolbar::-webkit-scrollbar{display:none}',
   '#out{white-space:pre-wrap;word-break:break-all}\n</style>\n</head>\n<body>',
-  '<header><strong>▚ SamJS v3</strong><small>自研双引擎 · 零依赖 · 完全离线</small></header>',
+  '<header><strong>▚ SamJS v3</strong><small>自研三引擎 · 零依赖 · 完全离线</small></header>',
   '<main id="termwrap"><div id="out"></div></main>',
   '<div id="rt-status" hidden></div>',
   '<div id="stdin-panel" hidden><div style="color:#9fb3a8;font-size:.85em;margin-bottom:4px">程序 stdin — input()/fmt.Scan 从这里读</div><textarea id="stdin-ta" rows="3" placeholder="42&#10;hello"></textarea></div>',
@@ -34,6 +35,7 @@ const html = [
   '<button data-demo="py1">python3 类/异常/哈希</button>',
   '<button data-demo="go1">go 并发/channel</button>',
   '<button data-demo="go2">go 结构体/方法</button>',
+  '<button data-demo="cpp1">C++ 类/vector/异常</button>',
   '<button id="btn-stdin">stdin</button>',
   '<button id="btn-stop" style="display:none">■ 停止</button>',
   '</div>',
@@ -41,6 +43,7 @@ const html = [
   '<script id="worker-src" type="text/plain">',
   py,
   go,
+  cpp,
   boot,
   '</' + 'script>',
   '<' + 'script>',

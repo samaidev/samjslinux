@@ -63,6 +63,7 @@ function ensureWorker(){
 }
 function detectLang(code){
   const t = code.trim();
+  if(t.includes('#include') || /\bstd::/.test(t)) return 'cpp';
   if(/^(package main|func main)/m.test(t) || /\bfmt\.Print/.test(t)) return 'go';
   return 'py';
 }
@@ -105,7 +106,7 @@ document.getElementById('btn-stdin').addEventListener('click', () => {
   if(!p.hidden) document.getElementById('stdin-ta').focus();
 });
 const DEMOS = {
-  'python3 类/异常/哈希': ['py', [
+  'py1': ['py', [
     'class Animal:',
     '    def __init__(self, name, sound):',
     '        self.name = name',
@@ -129,7 +130,7 @@ const DEMOS = {
     '    return [x for x in range(2, n) if all(x % p for p in range(2, int(x**0.5) + 1))]',
     'print("100以内素数:", primes(100))',
   ].join('\n')],
-  'go 并发/channel': ['go', [
+  'go1': ['go', [
     'package main',
     '',
     'import (',
@@ -159,7 +160,54 @@ const DEMOS = {
     '\tdefer fmt.Println("defer: LIFO 顺序")',
     '}',
   ].join('\n')],
-  'go 结构体/方法': ['go', [
+  'cpp1': ['cpp', [
+    '#include <iostream>',
+    '#include <vector>',
+    '#include <algorithm>',
+    '#include <string>',
+    'using namespace std;',
+    '',
+    'class Animal {',
+    'public:',
+    '\tstring name;',
+    '\tAnimal(string n) : name(n) {}',
+    '\tvirtual string speak() { return name + " ..."; }',
+    '};',
+    '',
+    'class Cat : public Animal {',
+    'public:',
+    '\tCat(string n) : Animal(n) {}',
+    '\tstring speak() { return name + " 喵~"; }',
+    '};',
+    '',
+    'class Dog : public Animal {',
+    'public:',
+    '\tDog(string n) : Animal(n) {}',
+    '\tstring speak() { return name + " 汪!"; }',
+    '};',
+    '',
+    'int main() {',
+    '\tvector<Animal*> zoo;',
+    '\tCat cat("咪咪");',
+    '\tDog dog("旺财");',
+    '\tzoo.push_back(&cat);',
+    '\tzoo.push_back(&dog);',
+    '\tfor (Animal* a : zoo) cout << a->speak() << endl;',
+    '\tvector<int> nums;',
+    '\tnums.push_back(3); nums.push_back(1); nums.push_back(2);',
+    '\tsort(nums.begin(), nums.end());',
+    '\tcout << "排序: ";',
+    '\tfor (int x : nums) cout << x << " ";',
+    '\tcout << endl;',
+    '\ttry {',
+    '\t\tthrow "演示异常";',
+    '\t} catch (const char* msg) {',
+    '\t\tcout << "捕获: " << msg << endl;',
+    '\t}',
+    '\treturn 0;',
+    '}',
+  ].join('\n')],
+  'go2': ['go', [
     'package main',
     '',
     'import (',

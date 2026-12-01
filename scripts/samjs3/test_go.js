@@ -11,7 +11,9 @@ function T(name, code, expect){
     new Promise((res) => setTimeout(() => res({ok: false, error: 'TIMEOUT(8s)', __to: true}), 8000)),
   ]).then((r) => {
     const out = cap.join('');
-    const ok = r.ok && (!expect || out.includes(expect));
+    let ok;
+    if(expect === '__FAIL__') ok = !r.ok;
+    else ok = r.ok && (!expect || out.includes(expect));
     if(ok){ pass++; console.log('ok  ', name); }
     else {
       fail++;
@@ -28,7 +30,7 @@ const tests = [
   ['goroutine+channel', 'package main\nimport "fmt"\nfunc worker(ch chan int, done chan bool) {\n\tx := <-ch\n\tdone <- x * 2\n}\nfunc main() {\n\tch := make(chan int)\n\tdone := make(chan bool)\n\tgo worker(ch, done)\n\tch <- 21\n\tresult := <-done\n\tfmt.Println(result)\n}', '42'],
   ['WaitGroup', 'package main\nimport (\n\t"fmt"\n\t"sync"\n)\nfunc main() {\n\tvar wg sync.WaitGroup\n\tresults := make([]int, 3)\n\tfor i := 0; i < 3; i++ {\n\t\twg.Add(1)\n\t\tgo func(idx int) {\n\t\t\tdefer wg.Done()\n\t\t\tresults[idx] = idx * 10\n\t\t}(i)\n\t}\n\twg.Wait()\n\tfmt.Println(results)\n}', '[0 10 20]'],
   ['panic/recover', 'package main\nimport "fmt"\nfunc safeDiv(a, b int) int {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tfmt.Println("recovered")\n\t\t}\n\t}()\n\tif b == 0 {\n\t\tpanic("div0")\n\t}\n\treturn a / b\n}\nfunc main() {\n\tfmt.Println(safeDiv(10, 2))\n\tsafeDiv(1, 0)\n\tfmt.Println("after")\n}', 'recovered'],
-  ['panic未恢复', 'package main\nfunc main() {\n\tpanic("boom")\n}', null],
+  ['panic未恢复', 'package main\nfunc main() {\n\tpanic("boom")\n}', '__FAIL__'],
   ['error接口', 'package main\nimport (\n\t"errors"\n\t"fmt"\n)\nfunc check(n int) error {\n\tif n < 0 {\n\t\treturn errors.New("negative")\n\t}\n\treturn nil\n}\nfunc main() {\n\te1 := check(5)\n\te2 := check(-1)\n\tfmt.Println(e1 == nil, e2)\n}', 'true negative'],
   ['strings包', 'package main\nimport (\n\t"fmt"\n\t"strings"\n)\nfunc main() {\n\ts := "Hello,World,Go"\n\tparts := strings.Split(s, ",")\n\tfmt.Println(len(parts), strings.Join(parts, "-"), strings.ToUpper(parts[0]))\n\tfmt.Println(strings.Contains(s, "World"), strings.Fields("a  b c"))\n}', 'Hello-World-Go'],
   ['strconv', 'package main\nimport (\n\t"fmt"\n\t"strconv"\n)\nfunc main() {\n\tn, err := strconv.Atoi("42")\n\tfmt.Println(n, err, strconv.Itoa(7))\n\tbad, err2 := strconv.Atoi("xyz")\n\tfmt.Println(bad, err2 != nil)\n}', '42 <nil> 7'],
@@ -42,7 +44,7 @@ const tests = [
   ['Stringer接口', 'package main\nimport "fmt"\ntype Person struct { Name string }\nfunc (p Person) String() string {\n\treturn "Person(" + p.Name + ")"\n}\nfunc main() {\n\tfmt.Println(Person{Name: "Sam"})\n}', 'Person(Sam)'],
   ['map遍历/删除', 'package main\nimport "fmt"\nfunc main() {\n\tm := map[string]int{"x": 1, "y": 2}\n\tdelete(m, "x")\n\tm["z"] = 9\n\tfmt.Println(len(m), m["y"], m["x"])\n}', '2 2 0'],
   ['switch传统', 'package main\nimport "fmt"\nfunc main() {\n\tfor i := 1; i <= 4; i++ {\n\t\tswitch i {\n\t\tcase 1:\n\t\t\tfmt.Println("one")\n\t\tcase 2, 3:\n\t\t\tfmt.Println("two-or-three")\n\t\tdefault:\n\t\t\tfmt.Println("many")\n\t\t}\n\t}\n}', 'two-or-three'],
-  ['if-init/for死锁检测', 'package main\nfunc main() {\n\tif n := 5; n > 3 {\n\t\t_ = n\n\t}\n\tch := make(chan int)\n\t<-ch\n}', null],
+  ['if-init/for死锁检测', 'package main\nfunc main() {\n\tif n := 5; n > 3 {\n\t\t_ = n\n\t}\n\tch := make(chan int)\n\t<-ch\n}', '__FAIL__'],
   ['切片多维/数组', 'package main\nimport "fmt"\nfunc main() {\n\tgrid := make([][]int, 2)\n\tfor i := range grid {\n\t\tgrid[i] = make([]int, 3)\n\t\tfor j := range grid[i] {\n\t\t\tgrid[i][j] = i * 10 + j\n\t\t}\n\t}\n\tfmt.Println(grid[1][2], len(grid), len(grid[0]))\n}', '12 2 3'],
   ['defer顺序LIFO', 'package main\nimport "fmt"\nfunc main() {\n\tdefer fmt.Println(1)\n\tdefer fmt.Println(2)\n\tdefer fmt.Println(3)\n\tfmt.Println(0)\n}', '0'],
   ['指针swap', 'package main\nimport "fmt"\nfunc swap(a, b *int) {\n\tt := *a\n\t*a = *b\n\t*b = t\n}\nfunc main() {\n\tx, y := 1, 2\n\tswap(&x, &y)\n\tfmt.Println(x, y)\n}', '2 1'],
