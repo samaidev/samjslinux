@@ -45,7 +45,7 @@
     {
       "file": "fibonacci.py",
       "ok": true,
-      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 999.9275 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 17.2910 s\nfib_matrix_np runtime: 0.0000 µs\n",
+      "out": "fib_iterative_yield runtime: 999.9275 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 16.8070 s\nfib_matrix_np runtime: 0.0000 µs\n",
       "error": "",
       "kind": ""
     },
@@ -320,6 +320,111 @@
       "kind": ""
     },
     {
+      "file": "gbe_channel-directions.go",
+      "ok": true,
+      "out": "passed message\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_channel-synchronization.go",
+      "ok": true,
+      "out": "working...done\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_closing-channels.go",
+      "ok": true,
+      "out": "sent job 1\nreceived job 1\nsent job 2\nreceived job 2\nsent job 3\nreceived job 3\nreceived all jobs\nsent all jobs\nreceived more jobs: false\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_goroutines.go",
+      "ok": true,
+      "out": "direct : 0\ndirect : 1\ndirect : 2\ngoroutine : 0\ngoing\ngoroutine : 1\ngoroutine : 2\ndone\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_mutexes.go",
+      "ok": false,
+      "out": "fatal error: all goroutines are asleep - deadlock!\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_non-blocking-channel-operations.go",
+      "ok": true,
+      "out": "no message received\nno message sent\nno activity\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_range-over-channels.go",
+      "ok": true,
+      "out": "one\ntwo\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_rate-limiting.go",
+      "ok": true,
+      "out": "request 1 [object Object]\nrequest 2 [object Object]\nrequest 3 [object Object]\nrequest 4 [object Object]\nrequest 5 [object Object]\nrequest 1 [object Object]\nrequest 2 [object Object]\nrequest 3 [object Object]\nrequest 4 [object Object]\nrequest 5 [object Object]\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_select.go",
+      "ok": false,
+      "out": "fatal error: all goroutines are asleep - deadlock!\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_stateful-goroutines.go",
+      "ok": false,
+      "out": "panic: runtime error: invalid memory address or nil pointer dereference\n\ngoroutine 1 [running]:\nmain.main()\n\t./main.go:1 +0x1a\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_tickers.go",
+      "ok": false,
+      "out": "fatal error: all goroutines are asleep - deadlock!\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_timeouts.go",
+      "ok": false,
+      "out": "fatal error: all goroutines are asleep - deadlock!\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_timers.go",
+      "ok": false,
+      "out": "Timer 1 fired\nfatal error: all goroutines are asleep - deadlock!\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_waitgroups.go",
+      "ok": false,
+      "out": "Worker 1 starting\nWorker 2 starting\nWorker 3 starting\nWorker 4 starting\nWorker 5 starting\nWorker 1 done\nWorker 2 done\nWorker 3 done\nWorker 4 done\nWorker 5 done\nfatal error: all goroutines are asleep - deadlock!\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "gbe_worker-pools.go",
+      "ok": true,
+      "out": "worker 1 started  job 1\nworker 2 started  job 2\nworker 3 started  job 3\nworker 1 finished job 1\nworker 2 finished job 2\nworker 3 finished job 3\nworker 1 started  job 4\nworker 2 started  job 5\nworker 1 finished job 4\nworker 2 finished job 5\n",
+      "error": "",
+      "kind": ""
+    },
+    {
       "file": "insertionsort.go",
       "ok": true,
       "out": "[1 2 3 5 7 9]\n",
@@ -356,8 +461,8 @@
     },
     {
       "file": "sieve.go",
-      "ok": true,
-      "out": "[2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71]\n",
+      "ok": false,
+      "out": "[2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71]\nfatal error: all goroutines are asleep - deadlock!\n",
       "error": "",
       "kind": ""
     },

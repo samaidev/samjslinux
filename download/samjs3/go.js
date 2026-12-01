@@ -573,6 +573,13 @@ function parseGo(src){
       complitOff--;
       return {t: 'for', init: null, cond: cond0, post: post0, body: parseBlock()};
     }
+    if(at('range')){
+      // 裸 range: for range ch { }
+      next();
+      const iter = parseExpr();
+      complitOff--;
+      return {t: 'range', key: null, val: null, iter, body: parseBlock(), decl: false};
+    }
     const save = p;
     // range 探测: for k, v := range x / for v = range ch
     if(at('NAME') || at('_') || at(',')){
@@ -1006,6 +1013,7 @@ class GoInterp {
     this.goroutines = new Set();
     this.vclock = 0;            // 虚拟时钟(纳秒) — time.Sleep/After/Ticker 的确定性时间源
     this.vtimers = [];          // {at, res, ch} 定时器队列
+    this._ticks = 0;            // 语句执行计数 — 调度泵的进展探测
     this.modules = new Map();
     this._currentPanic = null;
     this.depth = 0;
@@ -1057,13 +1065,37 @@ class GoInterp {
       if(!main) return {ok: false, code: 1, error: '# command-line-arguments\n./main.go: undefined: main\n'};
       // 看门狗: 主协程独自阻塞在 channel 上 → deadlock
       const mainTask = this.callFunc(main, []);
+      const pumpV = () => {
+        // 虚拟时钟泵: 推进到最早到期并触发 (tick 计数停滞时)
+        if(!this.vtimers.length) return false;
+        this.vtimers.sort((x, y) => x.at - y.at);
+        const now = this.vtimers[0].at;
+        this.vclock = Math.max(this.vclock, now);
+        const due = this.vtimers.filter(t => t.at <= now);
+        this.vtimers = this.vtimers.filter(t => t.at > now);
+        for(const t of due){
+          if(t.ch && t.ch.__chan){ try { this.chanSendDirect(t.ch, t.at); } catch(e2){} }
+          if(t.tick) t.tick();
+          if(t.res) t.res();
+        }
+        return true;
+      };
       const watchdog = new Promise((res) => {
+        let lastT = -1;
+        let stalled = 0;
         const check = setInterval(() => {
+          if(this._ticks !== lastT){ lastT = this._ticks; stalled = 0; return; }
+          if(pumpV()){ lastT = -1; stalled = 0; return; }
+          stalled++;
           if(this.goroutines.size === 0 && this._mainPending){
             clearInterval(check);
             res('deadlock');
+          } else if(stalled > 300){
+            // 15s 无任何进展 → 收敛为 deadlock, 交给主循环判定
+            clearInterval(check);
+            res('deadlock');
           }
-        }, 1500);
+        }, 50);
         setTimeout(() => clearInterval(check), 60000);
       });
       this._mainPending = true;
@@ -1074,37 +1106,30 @@ class GoInterp {
         return {ok: false, code: 2, deadlock: true};
       }
       let spins = 0;
+      let lastTicks = -1;
       while(this.goroutines.size && spins < 30000){
-        // 虚拟时钟泵: 所有协程阻塞且有未决定时器 → 推进到最早到期
-        let allBlocked = true;
-        for(const g of this.goroutines){ if(!g.__blocked){ allBlocked = false; break; } }
-        if(allBlocked && this.vtimers.length){
+        await new Promise((res) => setTimeout(res, 8));
+        spins++;
+        if(this._ticks !== lastTicks){ lastTicks = this._ticks; continue; }
+        // 无进展: 有未决定时器 → 推进虚拟时钟到最早到期; 无 → 死锁
+        if(this.vtimers.length){
           this.vtimers.sort((x, y) => x.at - y.at);
-          const due = this.vtimers.filter(t => t.at <= this.vtimers[0].at + 0);
           const now = this.vtimers[0].at;
           this.vclock = Math.max(this.vclock, now);
+          const due = this.vtimers.filter(t => t.at <= now);
           this.vtimers = this.vtimers.filter(t => t.at > now);
           for(const t of due){
             if(t.ch && t.ch.__chan){ try { this.chanSendDirect(t.ch, t.at); } catch(e2){} }
+            if(t.tick) t.tick();
             if(t.res) t.res();
           }
-          await new Promise((res) => setTimeout(res, 1));
-          spins++;
+          lastTicks = -1;
           continue;
         }
-        await new Promise((res) => setTimeout(res, 8));
-        spins++;
-        allBlocked = true;
-        for(const g of this.goroutines){ if(!g.__blocked){ allBlocked = false; break; } }
-        if(allBlocked && this.goroutines.size > 0){
-          await new Promise((res) => setTimeout(res, 30));
-          allBlocked = true;
-          for(const g of this.goroutines){ if(!g.__blocked){ allBlocked = false; break; } }
-          if(allBlocked){
-            this.errOut('fatal error: all goroutines are asleep - deadlock!\n');
-            return {ok: false, code: 2, deadlock: true};
-          }
-        }
+        await new Promise((res) => setTimeout(res, 30));
+        if(this._ticks !== lastTicks){ lastTicks = this._ticks; continue; }
+        this.errOut('fatal error: all goroutines are asleep - deadlock!\n');
+        return {ok: false, code: 2, deadlock: true};
       }
       return {ok: true, code: 0};
     } catch(e){
@@ -1200,6 +1225,7 @@ class GoInterp {
 
   /* ---------- 语句 ---------- */
   async exec(st, env){
+    this._ticks = (this._ticks || 0) + 1;
     switch(st.t){
       case 'empty': return;
       case 'block': { const be = new GEnv(env); for(const s of st.body) await this.exec(s, be); return; }
@@ -1510,14 +1536,19 @@ class GoInterp {
 
   async execSelect(st, env){
     const ready = [];
-    for(const cs of st.cases){
+    const chCache = new Map(); // case 下标 → {ch, v} — 通道只求值一次(避免 time.After() 双重求值注册到新通道)
+    for(let ci = 0; ci < st.cases.length; ci++){
+      const cs = st.cases[ci];
       if(cs.comm === null){ ready.push({cs, kind: 'default'}); continue; }
       const comm = cs.comm;
       const ch = await this.eval(comm.ch, env);
       if(!(ch && ch.__chan)) continue;
       if(comm.kind === 'send'){
-        if(!ch.closed && (ch.buf.length < ch.cap || ch.recvQ.length)) ready.push({cs, kind: 'send', ch, v: await this.eval(comm.v, env)});
+        const v = await this.eval(comm.v, env);
+        chCache.set(ci, {ch, v});
+        if(!ch.closed && (ch.buf.length < ch.cap || ch.recvQ.length)) ready.push({cs, kind: 'send', ch, v});
       } else {
+        chCache.set(ci, {ch});
         if(ch.buf.length || ch.sendQ.length || ch.closed) ready.push({cs, kind: 'recv', ch});
       }
     }
@@ -1532,11 +1563,15 @@ class GoInterp {
     const registrations = [];
     const winner = new Promise((res) => { this._selectWinner = res; });
     let done = false;
-    for(const cs of st.cases){
+    for(let ci = 0; ci < st.cases.length; ci++){
+      const cs = st.cases[ci];
       const comm = cs.comm;
-      const ch = await this.eval(comm.ch, env);
+      if(comm === null) continue;
+      const cached = chCache.get(ci);
+      if(!cached) continue;
+      const ch = cached.ch;
       if(comm.kind === 'send'){
-        const v = await this.eval(comm.v, env);
+        const v = cached.v;
         const entry = {v, res: () => {
           if(done) return;
           done = true;
@@ -1828,6 +1863,7 @@ class GoInterp {
           if(ms && ms.has(e.name)) return {...ms.get(e.name), recvVal: obj};
         }
         if(obj && obj.__gomod) return obj.ns.get(e.name) || null;
+        if(obj && typeof obj === 'object' && typeof obj[e.name] !== 'function' && e.name in obj) return obj[e.name];
         return null;
       }
       case 'bin': {
@@ -2025,6 +2061,7 @@ GoInterp.prototype.eval = async function(e, env){
         if(!obj.ns.has(e.name)) throw new GNameError(obj.name + '.' + e.name);
         return obj.ns.get(e.name);
       }
+      if(obj && typeof obj === 'object' && typeof obj[e.name] !== 'function' && e.name in obj) return obj[e.name];
       if(obj && obj.__gerr){
         if(e.name === 'Error') return new GNative('Error', () => obj.msg);
         return null;
@@ -2338,7 +2375,12 @@ GoInterp.prototype.spawnGoroutine = function(callExpr, env){
 /* ---------------- 标准库注册 ---------------- */
 GoInterp.prototype.installStd = function(){
   const iv = this;
-  const reg = (name, factory) => this.modules.set(name, factory());
+  const reg = (name, factory) => {
+    const mod = factory();
+    this.modules.set(name, mod);
+    const short = name.split('/').pop();
+    if(short && short !== name && !this.modules.has(short)) this.modules.set(short, mod);
+  };
   const mkMod = (name) => {
     const m = new GModule(name);
     const N = (n, fn) => m.ns.set(n, new GNative(n, fn));
@@ -2483,21 +2525,30 @@ GoInterp.prototype.installStd = function(){
     N('Since', (a) => (iv.vclock || 0));
     N('Until', (a) => 0);
     const vSleep = (d) => new Promise((res) => {
+      let done = false;
+      const fire = () => { if(!done){ done = true; res(); } };
       const at = (iv.vclock || 0) + Math.max(0, d);
-      iv.vtimers.push({at, res});
+      iv.vtimers.push({at, res: fire});
+      // 真实定时器兜底: 主协程阻塞期间虚拟泵不可达时仍能唤醒
+      setTimeout(fire, Math.min(Math.max(0, d) / 1000000, 5000));
     });
     N('Sleep', (a) => vSleep(iv.toNum(a[0])));
     N('After', (a) => {
       const ch = new GChan(1);
       const d = iv.toNum(a[0]);
-      iv.vtimers.push({at: (iv.vclock || 0) + Math.max(0, d), ch});
+      let sent = false;
+      const fire = () => { if(!sent){ sent = true; try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} } };
+      iv.vtimers.push({at: (iv.vclock || 0) + Math.max(0, d), ch, res: fire});
+      setTimeout(fire, Math.min(Math.max(0, d) / 1000000, 5000));
       return ch;
     });
     N('Tick', (a) => {
       const ch = new GChan(1);
       const d = Math.max(1, iv.toNum(a[0]));
-      const arm = () => iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm});
-      arm();
+      let stopped = false;
+      const arm = () => { if(!stopped) iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm}); };
+      const realTick = () => { if(!stopped){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realTick, Math.min(d / 1000000, 5000)); } };
+      arm(); setTimeout(realTick, Math.min(d / 1000000, 5000));
       return ch;
     });
     N('NewTimer', (a) => {
@@ -2505,15 +2556,20 @@ GoInterp.prototype.installStd = function(){
       const t = {C: ch, __at: (iv.vclock || 0) + Math.max(0, iv.toNum(a[0])), __armed: true,
         Stop(){ this.__armed = false; iv.vtimers = iv.vtimers.filter(x => x.ch !== ch); return false; },
         Reset(d2){ this.Stop(); this.__at = (iv.vclock || 0) + Math.max(0, iv.toNum(d2)); this.__armed = true; iv.vtimers.push({at: this.__at, ch}); return true; }};
-      iv.vtimers.push({at: t.__at, ch});
+      let fired2 = false;
+      const fire2 = () => { if(!fired2){ fired2 = true; try { iv.chanSendDirect(ch, t.__at); } catch(e2){} } };
+      iv.vtimers.push({at: t.__at, ch, res: fire2});
+      setTimeout(fire2, Math.min(Math.max(0, iv.toNum(a[0])) / 1000000, 5000));
       return t;
     });
     N('NewTicker', (a) => {
       const ch = new GChan(1);
       const d = Math.max(1, iv.toNum(a[0]));
       const tk = {C: ch, Stop(){ iv.vtimers = iv.vtimers.filter(x => x.ch !== ch); }, Reset(d2){ /* 简化 */ }};
-      const arm = () => iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm});
-      arm();
+      let stopped2 = false;
+      const realArm = () => { if(!stopped2){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realArm, Math.min(d / 1000000, 5000)); } };
+      const arm = () => { if(!stopped2) iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm}); };
+      arm(); setTimeout(realArm, Math.min(d / 1000000, 5000));
       return tk;
     });
     N('Duration', () => 0);
@@ -2527,6 +2583,7 @@ GoInterp.prototype.installStd = function(){
     N('WaitGroup', () => ({__waitgroup: true, count: 0, waiters: [],
       Add(n){ this.count += iv.toNum(n); if(this.count <= 0){ this.count = 0; while(this.waiters.length) this.waiters.shift()(); } },
       Done(){ this.Add(-1); },
+      Go(fn){ this.Add(1); iv.spawnGoroutinePre(fn, []); return null; },
       Wait(){ if(this.count <= 0) return Promise.resolve(); return new Promise((res) => this.waiters.push(res)); },
     }));
     N('Mutex', () => ({__mutex: true, held: false, q: [],
@@ -2554,13 +2611,17 @@ GoInterp.prototype.installStd = function(){
   // ---- sync/atomic ----
   reg('sync/atomic', () => {
     const {m, N} = mkMod('sync/atomic');
-    const cellOf = (p) => {
-      if(p && p.__ref) return p;
-      if(p && typeof p === 'object' && '__argcell' in p) return p.__argcell;
-      return null;
+    const rd = (p) => {
+      if(p && p.__ptr) return iv.toNum(ptrGet(p));
+      if(p && p.__ref) return iv.toNum(p.get());
+      return iv.toNum(p && typeof p === 'object' && 'v' in p ? p.v : p);
     };
-    const rd = (p) => { const c = cellOf(p); if(c) return iv.toNum(c.v && c.v.__ref ? c.v.get() : c.v); return iv.toNum(p && p.v !== undefined ? p.v : p); };
-    const wr = (p, val) => { const c = cellOf(p); if(c){ if(c.v && c.v.__ref) c.v.set(val); else c.v = val; } else if(p && typeof p === 'object' && 'v' in p){ p.v = val; } return val; };
+    const wr = (p, val) => {
+      if(p && p.__ptr) ptrSet(p, val);
+      else if(p && p.__ref) p.set(val);
+      else if(p && typeof p === 'object' && 'v' in p) p.v = val;
+      return val;
+    };
     const mkAdd = (w) => N(w, (a) => { const nv = rd(a[0]) + iv.toNum(a[1]); wr(a[0], nv); return nv; });
     mkAdd('AddInt64'); mkAdd('AddUint64'); mkAdd('AddInt32'); mkAdd('AddUint32');
     const mkLoad = (w) => N(w, (a) => rd(a[0]));
