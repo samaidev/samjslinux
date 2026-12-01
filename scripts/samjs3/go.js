@@ -1087,11 +1087,13 @@ class GoInterp {
           if(this._ticks !== lastT){ lastT = this._ticks; stalled = 0; return; }
           if(pumpV()){ lastT = -1; stalled = 0; return; }
           stalled++;
+          // 虚拟定时器挂起即不算死锁: pumpV 已推进, 若仍有定时器等待则继续等
+          if(this.vtimers.length) return;
           if(this.goroutines.size === 0 && this._mainPending){
             clearInterval(check);
             res('deadlock');
           } else if(stalled > 300){
-            // 15s 无任何进展 → 收敛为 deadlock, 交给主循环判定
+            // 15s 无任何进展(无定时器可推进) → 真·死锁
             clearInterval(check);
             res('deadlock');
           }
@@ -1102,37 +1104,20 @@ class GoInterp {
       const raced = await Promise.race([mainTask, watchdog]);
       this._mainPending = false;
       if(raced === 'deadlock'){
+        this.__done = true;
+        this.vtimers = [];
         this.errOut('fatal error: all goroutines are asleep - deadlock!\n');
         return {ok: false, code: 2, deadlock: true};
       }
-      let spins = 0;
-      let lastTicks = -1;
-      while(this.goroutines.size && spins < 30000){
-        await new Promise((res) => setTimeout(res, 8));
-        spins++;
-        if(this._ticks !== lastTicks){ lastTicks = this._ticks; continue; }
-        // 无进展: 有未决定时器 → 推进虚拟时钟到最早到期; 无 → 死锁
-        if(this.vtimers.length){
-          this.vtimers.sort((x, y) => x.at - y.at);
-          const now = this.vtimers[0].at;
-          this.vclock = Math.max(this.vclock, now);
-          const due = this.vtimers.filter(t => t.at <= now);
-          this.vtimers = this.vtimers.filter(t => t.at > now);
-          for(const t of due){
-            if(t.ch && t.ch.__chan){ try { this.chanSendDirect(t.ch, t.at); } catch(e2){} }
-            if(t.tick) t.tick();
-            if(t.res) t.res();
-          }
-          lastTicks = -1;
-          continue;
-        }
-        await new Promise((res) => setTimeout(res, 30));
-        if(this._ticks !== lastTicks){ lastTicks = this._ticks; continue; }
-        this.errOut('fatal error: all goroutines are asleep - deadlock!\n');
-        return {ok: false, code: 2, deadlock: true};
-      }
+      // Go 语义: main 返回即程序退出 — 残余 goroutine 一并终止(泄漏不判死锁)
+      this.__done = true;
+      this.vtimers = [];
+      this.goroutines.clear();
       return {ok: true, code: 0};
     } catch(e){
+      this.__done = true;
+      this.vtimers = [];
+      this.goroutines.clear();
       return this.formatErr(e);
     }
   }
@@ -1561,7 +1546,9 @@ class GoInterp {
       if(cs.comm === null){ await this.execCaseBody(cs.body, env); return; }
     }
     const registrations = [];
-    const winner = new Promise((res) => { this._selectWinner = res; });
+    // 显式捕获 resolver: entry 闭包在 executor 作用域之外, 引用 res 会落到未定义变量(TypeError 被泵吞掉 → winner 永不 resolve)
+    let resolveWinner = null;
+    const winner = new Promise((res) => { resolveWinner = res; });
     let done = false;
     for(let ci = 0; ci < st.cases.length; ci++){
       const cs = st.cases[ci];
@@ -1577,7 +1564,7 @@ class GoInterp {
           done = true;
           registrations.forEach(({cancel}) => cancel());
           this.chanSendDirect(ch, v);
-          res({cs, kind: 'send'});
+          resolveWinner({cs, kind: 'send'});
         }};
         ch.sendQ.push(entry);
         registrations.push({cancel: () => { const i = ch.sendQ.indexOf(entry); if(i >= 0) ch.sendQ.splice(i, 1); }});
@@ -1586,7 +1573,7 @@ class GoInterp {
           if(done) return;
           done = true;
           registrations.forEach(({cancel}) => cancel());
-          res({cs, kind: 'recv', r});
+          resolveWinner({cs, kind: 'recv', r});
         }};
         ch.recvQ.push(entry);
         registrations.push({cancel: () => { const i = ch.recvQ.indexOf(entry); if(i >= 0) ch.recvQ.splice(i, 1); }});
@@ -2530,7 +2517,8 @@ GoInterp.prototype.installStd = function(){
       const at = (iv.vclock || 0) + Math.max(0, d);
       iv.vtimers.push({at, res: fire});
       // 真实定时器兜底: 主协程阻塞期间虚拟泵不可达时仍能唤醒
-      setTimeout(fire, Math.min(Math.max(0, d) / 1000000, 5000));
+      const ms2 = Math.min(Math.max(0, d) / 1000000, 5000);
+      setTimeout(() => { if(!iv.__done) fire(); }, ms2);
     });
     N('Sleep', (a) => vSleep(iv.toNum(a[0])));
     N('After', (a) => {
@@ -2539,7 +2527,7 @@ GoInterp.prototype.installStd = function(){
       let sent = false;
       const fire = () => { if(!sent){ sent = true; try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} } };
       iv.vtimers.push({at: (iv.vclock || 0) + Math.max(0, d), ch, res: fire});
-      setTimeout(fire, Math.min(Math.max(0, d) / 1000000, 5000));
+      setTimeout(() => { if(!iv.__done) fire(); }, Math.min(Math.max(0, d) / 1000000, 5000));
       return ch;
     });
     N('Tick', (a) => {
@@ -2547,7 +2535,7 @@ GoInterp.prototype.installStd = function(){
       const d = Math.max(1, iv.toNum(a[0]));
       let stopped = false;
       const arm = () => { if(!stopped) iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm}); };
-      const realTick = () => { if(!stopped){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realTick, Math.min(d / 1000000, 5000)); } };
+      const realTick = () => { if(!stopped && !iv.__done){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realTick, Math.min(d / 1000000, 5000)); } };
       arm(); setTimeout(realTick, Math.min(d / 1000000, 5000));
       return ch;
     });
@@ -2559,15 +2547,15 @@ GoInterp.prototype.installStd = function(){
       let fired2 = false;
       const fire2 = () => { if(!fired2){ fired2 = true; try { iv.chanSendDirect(ch, t.__at); } catch(e2){} } };
       iv.vtimers.push({at: t.__at, ch, res: fire2});
-      setTimeout(fire2, Math.min(Math.max(0, iv.toNum(a[0])) / 1000000, 5000));
+      setTimeout(() => { if(!iv.__done) fire2(); }, Math.min(Math.max(0, iv.toNum(a[0])) / 1000000, 5000));
       return t;
     });
     N('NewTicker', (a) => {
       const ch = new GChan(1);
       const d = Math.max(1, iv.toNum(a[0]));
-      const tk = {C: ch, Stop(){ iv.vtimers = iv.vtimers.filter(x => x.ch !== ch); }, Reset(d2){ /* 简化 */ }};
+      const tk = {C: ch, Stop(){ stopped2 = true; iv.vtimers = iv.vtimers.filter(x => x.ch !== ch); }, Reset(d2){ /* 简化 */ }};
       let stopped2 = false;
-      const realArm = () => { if(!stopped2){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realArm, Math.min(d / 1000000, 5000)); } };
+      const realArm = () => { if(!stopped2 && !iv.__done){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realArm, Math.min(d / 1000000, 5000)); } };
       const arm = () => { if(!stopped2) iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm}); };
       arm(); setTimeout(realArm, Math.min(d / 1000000, 5000));
       return tk;
@@ -2583,7 +2571,7 @@ GoInterp.prototype.installStd = function(){
     N('WaitGroup', () => ({__waitgroup: true, count: 0, waiters: [],
       Add(n){ this.count += iv.toNum(n); if(this.count <= 0){ this.count = 0; while(this.waiters.length) this.waiters.shift()(); } },
       Done(){ this.Add(-1); },
-      Go(fn){ this.Add(1); iv.spawnGoroutinePre(fn, []); return null; },
+      Go(fn){ this.Add(1); const self = this; const task = iv.spawnGoroutinePre(fn, []); if(task && task.then) task.then(() => self.Add(-1)); return null; },
       Wait(){ if(this.count <= 0) return Promise.resolve(); return new Promise((res) => this.waiters.push(res)); },
     }));
     N('Mutex', () => ({__mutex: true, held: false, q: [],

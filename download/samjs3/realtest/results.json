@@ -45,7 +45,7 @@
     {
       "file": "fibonacci.py",
       "ok": true,
-      "out": "fib_iterative_yield runtime: 999.9275 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 16.8070 s\nfib_matrix_np runtime: 0.0000 µs\n",
+      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 5.9998 ms\nfib_recursive_cached runtime: 1.0002 ms\nfib_recursive runtime: 17.0680 s\nfib_matrix_np runtime: 1.0002 ms\n",
       "error": "",
       "kind": ""
     },
@@ -377,43 +377,43 @@
     },
     {
       "file": "gbe_select.go",
-      "ok": false,
-      "out": "fatal error: all goroutines are asleep - deadlock!\n",
+      "ok": true,
+      "out": "received one\nreceived two\n",
       "error": "",
       "kind": ""
     },
     {
       "file": "gbe_stateful-goroutines.go",
       "ok": false,
-      "out": "panic: runtime error: invalid memory address or nil pointer dereference\n\ngoroutine 1 [running]:\nmain.main()\n\t./main.go:1 +0x1a\n",
+      "out": "panic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\npanic: runtime error: invalid memory address or nil pointer dereference\n\ngoroutine 1 [running]:\nmain.main()\n\t./main.go:1 +0x1a\n",
       "error": "",
       "kind": ""
     },
     {
       "file": "gbe_tickers.go",
-      "ok": false,
-      "out": "fatal error: all goroutines are asleep - deadlock!\n",
+      "ok": true,
+      "out": "Tick at 500000000\nTick at 1000000000\nTick at 1500000000\nTicker stopped\n",
       "error": "",
       "kind": ""
     },
     {
       "file": "gbe_timeouts.go",
-      "ok": false,
-      "out": "fatal error: all goroutines are asleep - deadlock!\n",
+      "ok": true,
+      "out": "timeout 1\nresult 2\n",
       "error": "",
       "kind": ""
     },
     {
       "file": "gbe_timers.go",
-      "ok": false,
-      "out": "Timer 1 fired\nfatal error: all goroutines are asleep - deadlock!\n",
+      "ok": true,
+      "out": "Timer 1 fired\n",
       "error": "",
       "kind": ""
     },
     {
       "file": "gbe_waitgroups.go",
-      "ok": false,
-      "out": "Worker 1 starting\nWorker 2 starting\nWorker 3 starting\nWorker 4 starting\nWorker 5 starting\nWorker 1 done\nWorker 2 done\nWorker 3 done\nWorker 4 done\nWorker 5 done\nfatal error: all goroutines are asleep - deadlock!\n",
+      "ok": true,
+      "out": "Worker 1 starting\nWorker 2 starting\nWorker 3 starting\nWorker 4 starting\nWorker 5 starting\nWorker 1 done\nWorker 2 done\nWorker 3 done\nWorker 4 done\nWorker 5 done\n",
       "error": "",
       "kind": ""
     },
@@ -461,8 +461,8 @@
     },
     {
       "file": "sieve.go",
-      "ok": false,
-      "out": "[2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71]\nfatal error: all goroutines are asleep - deadlock!\n",
+      "ok": true,
+      "out": "[2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71]\n",
       "error": "",
       "kind": ""
     },
