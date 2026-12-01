@@ -4813,7 +4813,7 @@ function parseGo(src){
     let e = parseAtom();
     while(true){
       if(at('(')) e = parseCall(e);
-      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && toks[p+2].t === ']'){
+      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && /^[A-Z]/.test(toks[p+1].v || '') && toks[p+2].t === ']'){
         // 泛型实例化类型实参: NewStack[int](...) / NewStack[int]{...} — 跳过
         next(); next(); next();
         continue;
