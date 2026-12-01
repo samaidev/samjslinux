@@ -52,7 +52,7 @@ const tests = [
   ['接口duck typing', 'package main\nimport "fmt"\ntype Cat struct{}\nfunc (c Cat) Speak() string { return "meow" }\ntype Dog struct{}\nfunc (d Dog) Speak() string { return "woof" }\nfunc makeSound(s interface{ Speak() string }) {\n\tfmt.Println(s.Speak())\n}\nfunc main() {\n\tmakeSound(Cat{})\n\tmakeSound(Dog{})\n}', 'meow']
 ];
 (async () => {
-  for(const [n, c, e] of tests) await T(n, c, e);
+  for(const [n, c, e] of tests){ await T(n, c, e); await new Promise((res) => setTimeout(res, 30)); } // 排水: 让前例残留的 goroutine 定时器走完, 避免串扰
   console.log('==== GO 测试汇总:', pass, '通过,', fail, '失败 ====');
   if(fails.length) console.log('失败项:', fails.join(' | '));
 })();
