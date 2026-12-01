@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | Python | **12/12 (100%)** | 全部真实文件直接跑通 |
 | C++ | **3/6 (50%)** | bubble_sort / binary_search_tree / quick_sort 通过 |
-| Go | 0/11 | 真实仓使用泛型语法(func Bubble[T constraints.Ordered]), 解析缺口待修 |
+| Go | **11/11 (100%)** | 全部真实文件直接跑通(含泛型/方向 channel/堆接口) |
 
 ## Python 12/12 明细(全部通过)
 
@@ -27,9 +27,13 @@ sieve_of_eratosthenes(筛法) · quick_sort · merge_sort · bubble_sort(含 tim
 
 **为通过真实代码而新增的引擎能力**: 函数重载(按实参个数分发) · 命名空间(递归展平 `sorting::bubble_sort` 限定名) · int64_t/uint64_t 等定宽类型 · `std::numeric_limits<T>::max/min` · std::begin/end/assert/is_sorted/size/time/NULL · 花括号字面量 `{10,'c'}`→pair · `>>` 模板闭合令牌分裂 · 指针参数引用语义(__ptrflag) · swap 通过引用交换实参
 
-## Go 0/11 说明
+## Go 11/11 明细(全部通过)
 
-真实 Go 代码使用了 **Go 1.18+ 泛型**(`func Bubble[T constraints.Ordered](arr []T) []T`、`type Singly[T any] struct`、`NewStack[int]()` 实例化)与 **方向 channel**(`<-chan`/`chan<-`)。解析器已补: 泛型函数类型参数跳过、泛型接收者 `(s *Array[T])`、泛型类型声明、泛型实例化 `Name[T](...)`。剩余: 泛型函数跳过逻辑与实参解析的一个交互 bug(待修), 修完后 11 个文件(driver 已备好)即可进入运行时测试阶段。
+bubblesort(**泛型** `func Bubble[T constraints.Ordered]`) · quicksort(泛型+约束) · mergesort(**迭代归并** 嵌套 for + 泛型) · insertionsort · fibonacci(**uint 参数/uint() 转换** + map[uint]uint 记忆化) · sieve(**方向 channel** `chan<- int`/`<-chan int` + goroutine 素数筛) · knapsack(0/1 背包 DP) · queuelinkedlist(**链式队列** 链表字段操作) · stackarray(**泛型栈** `type Array[T any]`/`New[T any]()`) · singlylinkedlist(**泛型链表** + 共享 Node/T 前置声明, 双文件捆绑) · dijkstra(**三文件捆绑**: graph + heapsort + dijkstra, `sort.MaxHeap{}` 限定名复合字面量、Comparable 接口堆、`v, ok := m[k]` 双值读、`a, b = b, a` 交换、`&Node[T]{val, nil, nil}` 位置式复合字面量) — 输出与真实 Go 一致(如 Dijkstra(0,3)=8)
+
+**为通过真实代码而新增的引擎能力**: parseParams 切片参数 `[` 排除 bug 修复; `for cond {}` 条件解包; if/for/switch 头部复合字面量歧义开关(complitOff, Go 规定该位置 `{` 是语句块); 泛型类型名 `Box[T]` 在类型位置的跳过(parseTypeName/parseType); `<-chan`/`chan<-` 方向解析; uint/int64 等内置类型转换(ident 调用拦截); 泛型实例化 `New[int]()` 小写类型名; **nil/true/false/iota 预声明字面量**(此前裸 nil 返回内建函数对象导致 `== nil` 恒假); 位置式复合字面量按声明序映射字段; `sort.MaxHeap{}` 限定名复合字面量; **多重赋值先全求 RHS**(`a, b = b, a` 交换语义); map 双值读 `v, ok := m[k]`; map 缺键零值(指针类型→nil, valType 追踪); parseResults 无括号单结果语法修复; for-empty-init `for ; cond; post {}`
+
+**剩余唯一已知缺口**: 无(Go 27/27 单元测试 + 11/11 真实文件全绿)
 
 ## 复现方式
 

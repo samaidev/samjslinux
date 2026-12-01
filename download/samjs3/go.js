@@ -8,6 +8,7 @@ class GLexErr { constructor(msg, line){ this.__glexerr = true; this.msg = msg; t
 class GPanic { constructor(v, msg){ this.__gpanic = true; this.v = v; this.msg = msg; } }
 function gerr(msg, line){ throw new GLexErr(msg, line || 0); }
 
+const GO_TYPE_NAMES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','error','any']);
 const GKW = new Set(['break','case','chan','const','continue','default','defer','else','fallthrough',
   'for','func','go','goto','if','import','interface','map','package','range','return','select',
   'struct','switch','type','var']);
@@ -130,6 +131,7 @@ function parseGo(src){
   const toks = lexGo(src);
   let p = 0;
   let valueCtx = 0; // >0 表示处于"值位置"(赋值右值/实参/return 等), { 才可能是复合字面量
+  let complitOff = 0; // >0 表示 if/for/switch 头部 — Go 规定此处复合字面量必须加括号, { 是语句块
   const peek = () => toks[p];
   const at = (t) => toks[p].t === t;
   const atv = (t, v) => toks[p].t === t && toks[p].v === v;
@@ -205,10 +207,10 @@ function parseGo(src){
       const v = parseType();
       return {t: 'map', k, v};
     }
+    if(at('<-') && toks[p+1] && toks[p+1].t === 'chan'){ next(); } // <-chan int
     if(at('chan')){
       next();
-      let dir = 'both';
-      if(at('<-') && true){ /* <-chan 只读: chan<- 是只写 — 简化不做方向 */ }
+      if(at('<-')) next(); // chan<- int
       return {t: 'chan', el: parseType()};
     }
     if(at('func')){
@@ -226,9 +228,14 @@ function parseGo(src){
     if(at('struct')) return parseStructType();
     if(at('interface')) return parseInterfaceType();
     if(at('...')){ next(); return {t: 'variadic', el: parseType()}; }
-    // 命名类型(含限定名 pkg.T)
+    // 命名类型(含限定名 pkg.T) + 泛型实参 Box[T]
     let name = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); name += '.' + next().v; }
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return {t: 'named', name};
   }
 
@@ -259,6 +266,12 @@ function parseGo(src){
   function parseTypeName(){
     let s = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); s += '.' + next().v; }
+    // 泛型类型实参: Box[T] / Map[K, V] — 类型位置上类型名后跟 [ 必为泛型实参
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return s;
   }
   function parseInterfaceType(){
@@ -288,7 +301,7 @@ function parseGo(src){
     while(!at(')')){
       // 可能: name type / type / name ...T
       if(at('...')){ next(); const el = parseType(); params.push({name: prevNames && prevNames.length ? prevNames[prevNames.length-1] : null, type: {t:'variadic', el}, variadic: true}); prevNames = null; }
-      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...') && toks[p+1].t !== '.' && toks[p+1].t !== '(' && toks[p+1].t !== '['){
+      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...' || toks[p+1].t === '<-') && toks[p+1].t !== '.' && toks[p+1].t !== '('){
         const names = [next().v];
         while(at(',') && toks[p+1].t === 'NAME' && (isTypeStart(toks[p+2]) || toks[p+2].t === 'NAME')){ next(); names.push(next().v); }
         if(at(',') || at(')')){ // 仅名字(无类型) — 参数列表
@@ -319,18 +332,9 @@ function parseGo(src){
   function parseResults(){
     if(at('(')){ const rs = parseParams(); return rs; }
     if(isTypeStart(peek()) || at('NAME')){
-      // 单个无名结果 或 命名结果列表
-      const save = p;
-      try {
-        const ty = parseType();
-        if(at(',') || at('NAME')){
-          // 命名结果
-          p = save;
-          const rs = parseParams();
-          return rs;
-        }
-        return [{name: null, type: ty}];
-      } catch(e){ if(!e || !e.__glexerr) throw e; p = save; throw e; }
+      // 单个无名结果 — Go 语法规定无括号结果只能是单个类型
+      const ty = parseType();
+      return [{name: null, type: ty}];
     }
     return [];
   }
@@ -521,9 +525,11 @@ function parseGo(src){
 
   function parseIf(){
     next();
+    complitOff++;
     let init = null;
     const condOrInit = parseExprOrVarDecl();
-    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); return finishIf(init, _cond); }
+    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); complitOff--; return finishIf(init, _cond); }
+    complitOff--;
     return finishIf(null, condOrInit);
     function finishIf(init, cond){
       const then = parseBlock();
@@ -557,12 +563,14 @@ function parseGo(src){
 
   function parseFor(){
     next();
-    if(at('{')) return {t: 'for', init: null, cond: null, post: null, body: parseBlock()};
+    complitOff++;
+    if(at('{')){ complitOff--; return {t: 'for', init: null, cond: null, post: null, body: parseBlock()}; }
     if(at(';')){
       next();
       const cond0 = at(';') ? null : parseExpr();
       expect(';');
       const post0 = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init: null, cond: cond0, post: post0, body: parseBlock()};
     }
     const save = p;
@@ -580,6 +588,7 @@ function parseGo(src){
           const decl = at(':=');
           next(); next();
           const iter = parseExpr();
+          complitOff--;
           return {t: 'range', key, val, iter, body: parseBlock(), decl};
         }
         p = save;
@@ -592,14 +601,17 @@ function parseGo(src){
       const cond = at(';') ? null : parseExpr();
       expect(';');
       const post = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init, cond, post, body: parseBlock()};
     }
-    // for cond {}
-    return {t: 'for', init: null, cond: init, post: null, body: parseBlock()};
+    // for cond {} — 条件是语句包装 {t:'expr'}, 求值时需解包
+    complitOff--;
+    return {t: 'for', init: null, cond: init && init.t === 'expr' ? init.e : init, post: null, body: parseBlock()};
   }
 
   function parseSwitch(){
     next();
+    complitOff++;
     let init = null;
     let tag = null;
     let isTypeSwitch = false;
@@ -631,6 +643,7 @@ function parseGo(src){
         } else tag = first;
       }
     }
+    complitOff--;
     expect('{');
     const cases = [];
     while(!at('}')){
@@ -756,7 +769,7 @@ function parseGo(src){
     let e = parseAtom();
     while(true){
       if(at('(')) e = parseCall(e);
-      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && /^[A-Z]/.test(toks[p+1].v || '') && toks[p+2].t === ']'){
+      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && (/^[A-Z]/.test(toks[p+1].v || '') || GO_TYPE_NAMES.has(toks[p+1].v)) && toks[p+2].t === ']'){
         // 泛型实例化类型实参: NewStack[int](...) / NewStack[int]{...} — 跳过
         next(); next(); next();
         continue;
@@ -774,7 +787,7 @@ function parseGo(src){
           e = {t: 'sel', x: e, name};
         }
       }
-      else if(at('{') && valueCtx > 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
+      else if(at('{') && valueCtx > 0 && complitOff === 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
       else break;
     }
     return e;
@@ -1188,16 +1201,30 @@ class GoInterp {
           this.bindNames(st.lhs, [r.v, !r.closed], env);
           return;
         }
+        // v, ok := m[k] — map 双值读
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = await this.eval(st.rhs[0].x, env);
+          if(mobj && mobj.__gmap){
+            const mkey = await this.eval(st.rhs[0].i, env);
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            this.bindNames(st.lhs, [mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), mhas], env);
+            return;
+          }
+        }
         if(st.rhs.length === 1 && st.lhs.length > 1){
           const v = await this.eval(st.rhs[0], env);
           const parts = v && v.__gtuple ? v.a : [v];
           this.bindNames(st.lhs, parts, env);
           return;
         }
+        // Go 语义: 先全部求值 RHS (支持 a, b := b, a)
+        const svVals = [];
+        for(let i = 0; i < st.rhs.length; i++) svVals.push(await this.eval(st.rhs[i], env));
         for(let i = 0; i < st.lhs.length; i++){
           const nm = this.lhsName(st.lhs[i]);
           if(nm === '_') continue;
-          env.declare(nm || ('tmp' + i), await this.eval(st.rhs[i], env));
+          env.declare(nm || ('tmp' + i), svVals[i]);
         }
         return;
       }
@@ -1209,14 +1236,31 @@ class GoInterp {
           await this.assignTo(st.lhs[1], !r.closed, env);
           return;
         }
+        // v, ok = m[k] — map 双值读
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = await this.eval(st.rhs[0].x, env);
+          if(mobj && mobj.__gmap){
+            const mkey = await this.eval(st.rhs[0].i, env);
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            await this.assignTo(st.lhs[0], mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), env);
+            await this.assignTo(st.lhs[1], mhas, env);
+            return;
+          }
+        }
         if(st.rhs.length === 1 && st.lhs.length > 1){
           const v = await this.eval(st.rhs[0], env);
           const parts = v && v.__gtuple ? v.a : [v];
           for(let i = 0; i < st.lhs.length; i++) await this.assignTo(st.lhs[i], parts[i] !== undefined ? parts[i] : null, env);
           return;
         }
+        // Go 语义: 多重赋值先全部求值 RHS 再逐个赋值 (支持 a, b = b, a 交换)
+        const rhVals = st.rhs.map((r) => (st.op === '=' ? null : r));
+        if(st.op === '='){
+          for(let i = 0; i < st.rhs.length; i++) rhVals[i] = await this.eval(st.rhs[i], env);
+        }
         for(let i = 0; i < st.lhs.length; i++){
-          if(st.op === '='){ await this.assignTo(st.lhs[i], await this.eval(st.rhs[i], env), env); }
+          if(st.op === '='){ await this.assignTo(st.lhs[i], rhVals[i], env); }
           else {
             const op = st.op.slice(0, -1);
             const cur = await this.eval(st.lhs[i], env);
@@ -1755,7 +1799,7 @@ class GoInterp {
       case 'int': case 'float': return e.v;
       case 'str': return e.v;
       case 'char': return typeof e.v === 'string' ? e.v.charCodeAt(0) : e.v;
-      case 'ident': { const c = env.cell(e.name); return c ? c.v : (this.modules.get(e.name) || null); }
+      case 'ident': { if(e.name === 'nil') return null; if(e.name === 'true') return true; if(e.name === 'false') return false; const c = env.cell(e.name); return c ? c.v : (this.modules.get(e.name) || null); }
       case 'sel': {
         const raw = this.evalSync(e.x, env);
         const obj = raw && raw.__ptr ? raw.cell.v : raw;
@@ -1806,11 +1850,22 @@ class GoInterp {
           }
           return m;
         }
-        if(ty.t === 'named'){
+        if(ty.t === 'named' || ty.t === 'sel'){
           const def = this.types.get(ty.name);
           if(def && def.t === 'struct'){
             const s = new GStruct(ty.name);
-            for(const it of e.items) if(it.key !== undefined) s.f.set(it.key, new Cell(this.evalSync(it.v, env)));
+            // 先按声明播种全部字段(位置式字面量/零值访问)
+            const ordered = [];
+            for(const fd of def.fields || []){
+              if(fd.embed){ continue; }
+              const nm = (fd.names && fd.names[0]) || fd.name;
+              if(nm){ s.f.set(nm, new Cell(null)); ordered.push(nm); }
+            }
+            let pos = 0;
+            for(const it of e.items){
+              if(it.key !== undefined) s.f.set(it.key, new Cell(this.evalSync(it.v, env)));
+              else { const nm = ordered[pos++]; if(nm) s.f.set(nm, new Cell(this.evalSync(it.v, env))); }
+            }
             return s;
           }
         }
@@ -1850,8 +1905,13 @@ GoInterp.prototype.eval = async function(e, env){
     case 'str': return e.v;
     case 'char': return e.v.charCodeAt ? e.v.charCodeAt(0) : e.v;
     case 'ident': {
+      // 预声明常量优先: nil/true/false(Go 中不可遮蔽)
+      if(e.name === 'nil') return null;
+      if(e.name === 'true') return true;
+      if(e.name === 'false') return false;
       const c = env.cell(e.name);
       if(c) return c.v;
+      if(e.name === 'iota') return this.iotaVal || 0;
       if(this.modules.has(e.name)) return this.modules.get(e.name);
       { const e2 = new Error('undefined: ' + e.name); e2.__gnameerr = true; throw e2; }
     }
@@ -1976,7 +2036,9 @@ GoInterp.prototype.eval = async function(e, env){
       if(obj && obj.__gmap){
         const h = hashGKey(idx);
         if(obj.m.has(h)) return obj.m.get(h)[1];
-        return this.zeroValue(this.inferMapValueType ? this.inferMapValueType(obj) : null) || 0;
+        // 缺键返回零值: 值类型为指针时是 nil
+        if(obj.valType) return this.zeroValue(obj.valType);
+        return null;
       }
       if(obj && obj.__ptr) return this.eval({t: 'index', x: {t: 'un', op: '*', e: e.x}, i: e.i}, env);
       throw new GPanic(null, '该类型不支持下标');
@@ -2016,19 +2078,24 @@ GoInterp.prototype.eval = async function(e, env){
       }
       if(ty.t === 'map'){
         const m = new GMap();
+        m.valType = ty.v;
         for(const item of e.items){
           const k = item.keyExpr ? await this.eval(item.keyExpr, env) : item.key;
           m.m.set(hashGKey(k), [k, await this.eval(item.v, env)]);
         }
         return m;
       }
-      const tname = ty.t === 'named' ? ty.name : (ty.t === 'ident' ? ty.name : null);
+      const tname = ty.t === 'named' ? ty.name : (ty.t === 'ident' ? ty.name : (ty.t === 'sel' ? ty.name : null));
       if(tname){
         const def = this.types.get(tname);
         if(def && def.t === 'struct'){
           const s = this.newStruct(def);
+          // 位置式复合字面量: 按声明顺序映射到字段
+          const ordered = (def.fields || []).filter(fd => !fd.embed).map(fd => (fd.names && fd.names[0]) || fd.name).filter(Boolean);
+          let posIdx = 0;
           for(const item of e.items){
             if(item.key !== undefined) s.f.set(item.key, new Cell(await this.eval(item.v, env)));
+            else { const nm = ordered[posIdx++]; if(nm) s.f.set(nm, new Cell(await this.eval(item.v, env))); }
           }
           return s;
         }
@@ -2051,8 +2118,14 @@ GoInterp.prototype.eval = async function(e, env){
   throw new GLexErr('未知表达式: ' + e.t, 0);
 };
 
+const GO_BUILTIN_TYPES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128']);
 GoInterp.prototype.evalCall = async function(e, env){
-  const f = await this.eval(e.f, env);
+  let f;
+  if(e.f && e.f.t === 'ident' && GO_BUILTIN_TYPES.has(e.f.name) && !env.cell(e.f.name)){
+    f = {t: 'named', name: e.f.name}; // 类型转换 uint(2)
+  } else {
+    f = await this.eval(e.f, env);
+  }
   const args = [];
   for(const a of e.args) args.push(await this.eval(a, env));
   return this.callValue(f, args, e.spread);
@@ -2069,6 +2142,7 @@ GoInterp.prototype.evalCallExpr = async function(call, env, preArgs, preFn, isGo
 };
 
 GoInterp.prototype.callValue = async function(f, args, spread){
+  if(globalThis.__goDbg && f && f.name === 'Push') globalThis.__goDbg('PUSH arg0 node=' + (args[0] && args[0].f && args[0].f.has && args[0].f.has('node') ? args[0].f.get('node').v : '?') + ' dist=' + (args[0] && args[0].f && args[0].f.has && args[0].f.has('dist') ? args[0].f.get('dist').v : '?'));
   if(f && f.__gfunc){
     if(spread && args.length === 1 && Array.isArray(args[0])) args = args[0].slice();
     return this.callFunc(f, args);
@@ -2085,6 +2159,9 @@ GoInterp.prototype.callValue = async function(f, args, spread){
     return this.convert(ty, v);
   }
   if(f && f.t === 'named') return this.convert(f, args[0]);
+  if(f && f.t === 'ident' && ['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128'].includes(f.name)){
+    return this.convert({t: 'named', name: f.name}, args[0]);
+  }
   if(typeof f === 'number' || typeof f === 'string') throw new GPanic(null, '该值不可调用');
   throw new GPanic(null, '调用了一个不可调用的值');
 };
@@ -2491,7 +2568,7 @@ GoInterp.prototype.installBuiltins = function(){
       arr.__cap = capv;
       return arr;
     }
-    if(t.t === 'map') return new GMap();
+    if(t.t === 'map'){ const m = new GMap(); m.valType = t.v; return m; }
     throw new GPanic(null, 'make 不支持该类型');
   });
   B('new', (a) => new GPtr(new Cell(iv.zeroValue(a[0] && a[0].ty ? a[0].ty : null))));

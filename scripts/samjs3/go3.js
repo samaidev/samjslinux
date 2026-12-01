@@ -24,8 +24,13 @@ GoInterp.prototype.eval = async function(e, env){
     case 'str': return e.v;
     case 'char': return e.v.charCodeAt ? e.v.charCodeAt(0) : e.v;
     case 'ident': {
+      // 预声明常量优先: nil/true/false(Go 中不可遮蔽)
+      if(e.name === 'nil') return null;
+      if(e.name === 'true') return true;
+      if(e.name === 'false') return false;
       const c = env.cell(e.name);
       if(c) return c.v;
+      if(e.name === 'iota') return this.iotaVal || 0;
       if(this.modules.has(e.name)) return this.modules.get(e.name);
       { const e2 = new Error('undefined: ' + e.name); e2.__gnameerr = true; throw e2; }
     }
@@ -150,7 +155,9 @@ GoInterp.prototype.eval = async function(e, env){
       if(obj && obj.__gmap){
         const h = hashGKey(idx);
         if(obj.m.has(h)) return obj.m.get(h)[1];
-        return this.zeroValue(this.inferMapValueType ? this.inferMapValueType(obj) : null) || 0;
+        // 缺键返回零值: 值类型为指针时是 nil
+        if(obj.valType) return this.zeroValue(obj.valType);
+        return null;
       }
       if(obj && obj.__ptr) return this.eval({t: 'index', x: {t: 'un', op: '*', e: e.x}, i: e.i}, env);
       throw new GPanic(null, '该类型不支持下标');
@@ -190,19 +197,24 @@ GoInterp.prototype.eval = async function(e, env){
       }
       if(ty.t === 'map'){
         const m = new GMap();
+        m.valType = ty.v;
         for(const item of e.items){
           const k = item.keyExpr ? await this.eval(item.keyExpr, env) : item.key;
           m.m.set(hashGKey(k), [k, await this.eval(item.v, env)]);
         }
         return m;
       }
-      const tname = ty.t === 'named' ? ty.name : (ty.t === 'ident' ? ty.name : null);
+      const tname = ty.t === 'named' ? ty.name : (ty.t === 'ident' ? ty.name : (ty.t === 'sel' ? ty.name : null));
       if(tname){
         const def = this.types.get(tname);
         if(def && def.t === 'struct'){
           const s = this.newStruct(def);
+          // 位置式复合字面量: 按声明顺序映射到字段
+          const ordered = (def.fields || []).filter(fd => !fd.embed).map(fd => (fd.names && fd.names[0]) || fd.name).filter(Boolean);
+          let posIdx = 0;
           for(const item of e.items){
             if(item.key !== undefined) s.f.set(item.key, new Cell(await this.eval(item.v, env)));
+            else { const nm = ordered[posIdx++]; if(nm) s.f.set(nm, new Cell(await this.eval(item.v, env))); }
           }
           return s;
         }
@@ -249,6 +261,7 @@ GoInterp.prototype.evalCallExpr = async function(call, env, preArgs, preFn, isGo
 };
 
 GoInterp.prototype.callValue = async function(f, args, spread){
+  if(globalThis.__goDbg && f && f.name === 'Push') globalThis.__goDbg('PUSH arg0 node=' + (args[0] && args[0].f && args[0].f.has && args[0].f.has('node') ? args[0].f.get('node').v : '?') + ' dist=' + (args[0] && args[0].f && args[0].f.has && args[0].f.has('dist') ? args[0].f.get('dist').v : '?'));
   if(f && f.__gfunc){
     if(spread && args.length === 1 && Array.isArray(args[0])) args = args[0].slice();
     return this.callFunc(f, args);
@@ -674,7 +687,7 @@ GoInterp.prototype.installBuiltins = function(){
       arr.__cap = capv;
       return arr;
     }
-    if(t.t === 'map') return new GMap();
+    if(t.t === 'map'){ const m = new GMap(); m.valType = t.v; return m; }
     throw new GPanic(null, 'make 不支持该类型');
   });
   B('new', (a) => new GPtr(new Cell(iv.zeroValue(a[0] && a[0].ty ? a[0].ty : null))));

@@ -8,6 +8,7 @@ class GLexErr { constructor(msg, line){ this.__glexerr = true; this.msg = msg; t
 class GPanic { constructor(v, msg){ this.__gpanic = true; this.v = v; this.msg = msg; } }
 function gerr(msg, line){ throw new GLexErr(msg, line || 0); }
 
+const GO_TYPE_NAMES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','error','any']);
 const GKW = new Set(['break','case','chan','const','continue','default','defer','else','fallthrough',
   'for','func','go','goto','if','import','interface','map','package','range','return','select',
   'struct','switch','type','var']);
@@ -130,6 +131,7 @@ function parseGo(src){
   const toks = lexGo(src);
   let p = 0;
   let valueCtx = 0; // >0 表示处于"值位置"(赋值右值/实参/return 等), { 才可能是复合字面量
+  let complitOff = 0; // >0 表示 if/for/switch 头部 — Go 规定此处复合字面量必须加括号, { 是语句块
   const peek = () => toks[p];
   const at = (t) => toks[p].t === t;
   const atv = (t, v) => toks[p].t === t && toks[p].v === v;
@@ -205,10 +207,10 @@ function parseGo(src){
       const v = parseType();
       return {t: 'map', k, v};
     }
+    if(at('<-') && toks[p+1] && toks[p+1].t === 'chan'){ next(); } // <-chan int
     if(at('chan')){
       next();
-      let dir = 'both';
-      if(at('<-') && true){ /* <-chan 只读: chan<- 是只写 — 简化不做方向 */ }
+      if(at('<-')) next(); // chan<- int
       return {t: 'chan', el: parseType()};
     }
     if(at('func')){
@@ -226,9 +228,14 @@ function parseGo(src){
     if(at('struct')) return parseStructType();
     if(at('interface')) return parseInterfaceType();
     if(at('...')){ next(); return {t: 'variadic', el: parseType()}; }
-    // 命名类型(含限定名 pkg.T)
+    // 命名类型(含限定名 pkg.T) + 泛型实参 Box[T]
     let name = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); name += '.' + next().v; }
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return {t: 'named', name};
   }
 
@@ -259,6 +266,12 @@ function parseGo(src){
   function parseTypeName(){
     let s = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); s += '.' + next().v; }
+    // 泛型类型实参: Box[T] / Map[K, V] — 类型位置上类型名后跟 [ 必为泛型实参
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return s;
   }
   function parseInterfaceType(){
@@ -288,7 +301,7 @@ function parseGo(src){
     while(!at(')')){
       // 可能: name type / type / name ...T
       if(at('...')){ next(); const el = parseType(); params.push({name: prevNames && prevNames.length ? prevNames[prevNames.length-1] : null, type: {t:'variadic', el}, variadic: true}); prevNames = null; }
-      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...') && toks[p+1].t !== '.' && toks[p+1].t !== '(' && toks[p+1].t !== '['){
+      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...' || toks[p+1].t === '<-') && toks[p+1].t !== '.' && toks[p+1].t !== '('){
         const names = [next().v];
         while(at(',') && toks[p+1].t === 'NAME' && (isTypeStart(toks[p+2]) || toks[p+2].t === 'NAME')){ next(); names.push(next().v); }
         if(at(',') || at(')')){ // 仅名字(无类型) — 参数列表
@@ -319,18 +332,9 @@ function parseGo(src){
   function parseResults(){
     if(at('(')){ const rs = parseParams(); return rs; }
     if(isTypeStart(peek()) || at('NAME')){
-      // 单个无名结果 或 命名结果列表
-      const save = p;
-      try {
-        const ty = parseType();
-        if(at(',') || at('NAME')){
-          // 命名结果
-          p = save;
-          const rs = parseParams();
-          return rs;
-        }
-        return [{name: null, type: ty}];
-      } catch(e){ if(!e || !e.__glexerr) throw e; p = save; throw e; }
+      // 单个无名结果 — Go 语法规定无括号结果只能是单个类型
+      const ty = parseType();
+      return [{name: null, type: ty}];
     }
     return [];
   }
@@ -521,9 +525,11 @@ function parseGo(src){
 
   function parseIf(){
     next();
+    complitOff++;
     let init = null;
     const condOrInit = parseExprOrVarDecl();
-    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); return finishIf(init, _cond); }
+    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); complitOff--; return finishIf(init, _cond); }
+    complitOff--;
     return finishIf(null, condOrInit);
     function finishIf(init, cond){
       const then = parseBlock();
@@ -557,12 +563,14 @@ function parseGo(src){
 
   function parseFor(){
     next();
-    if(at('{')) return {t: 'for', init: null, cond: null, post: null, body: parseBlock()};
+    complitOff++;
+    if(at('{')){ complitOff--; return {t: 'for', init: null, cond: null, post: null, body: parseBlock()}; }
     if(at(';')){
       next();
       const cond0 = at(';') ? null : parseExpr();
       expect(';');
       const post0 = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init: null, cond: cond0, post: post0, body: parseBlock()};
     }
     const save = p;
@@ -580,6 +588,7 @@ function parseGo(src){
           const decl = at(':=');
           next(); next();
           const iter = parseExpr();
+          complitOff--;
           return {t: 'range', key, val, iter, body: parseBlock(), decl};
         }
         p = save;
@@ -592,14 +601,17 @@ function parseGo(src){
       const cond = at(';') ? null : parseExpr();
       expect(';');
       const post = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init, cond, post, body: parseBlock()};
     }
-    // for cond {}
-    return {t: 'for', init: null, cond: init, post: null, body: parseBlock()};
+    // for cond {} — 条件是语句包装 {t:'expr'}, 求值时需解包
+    complitOff--;
+    return {t: 'for', init: null, cond: init && init.t === 'expr' ? init.e : init, post: null, body: parseBlock()};
   }
 
   function parseSwitch(){
     next();
+    complitOff++;
     let init = null;
     let tag = null;
     let isTypeSwitch = false;
@@ -631,6 +643,7 @@ function parseGo(src){
         } else tag = first;
       }
     }
+    complitOff--;
     expect('{');
     const cases = [];
     while(!at('}')){
@@ -756,7 +769,7 @@ function parseGo(src){
     let e = parseAtom();
     while(true){
       if(at('(')) e = parseCall(e);
-      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && /^[A-Z]/.test(toks[p+1].v || '') && toks[p+2].t === ']'){
+      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && (/^[A-Z]/.test(toks[p+1].v || '') || GO_TYPE_NAMES.has(toks[p+1].v)) && toks[p+2].t === ']'){
         // 泛型实例化类型实参: NewStack[int](...) / NewStack[int]{...} — 跳过
         next(); next(); next();
         continue;
@@ -774,7 +787,7 @@ function parseGo(src){
           e = {t: 'sel', x: e, name};
         }
       }
-      else if(at('{') && valueCtx > 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
+      else if(at('{') && valueCtx > 0 && complitOff === 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
       else break;
     }
     return e;

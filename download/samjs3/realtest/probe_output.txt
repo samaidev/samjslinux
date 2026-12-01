@@ -1,7 +1,8 @@
-==== PY 12/12 ====
+==== PY 11/12 ====
 ok   bubble_sort.py 
 ok   dijkstra.py 
-ok   fibonacci.py 
+FAIL fibonacci.py :: 
+SyntaxError: 暂不支持 yield 生成器函数 (可改用返回列表)
 ok   knuth_morris_pratt.py 
 ok   longest_common_subsequence.py 
 ok   merge_sort.py 
@@ -18,15 +19,15 @@ FAIL dijkstra.cpp :: 语法错误: 意外的 ">"
 FAIL insertion_sort.cpp :: 
 FAIL merge_sort.cpp :: 
 ok   quick_sort.cpp 
-==== GO 0/11 ====
-FAIL bubblesort.go :: 语法错误: 需要 ) 但遇到 "["
-FAIL dijkstra.go :: 语法错误: 需要 ) 但遇到 "["
-FAIL fibonacci.go :: ./main.go:1:1: undefined: uint
-FAIL insertionsort.go :: 语法错误: 需要 ) 但遇到 "["
-FAIL knapsack.go :: # command-line-arguments
-FAIL mergesort.go :: 语法错误: 需要 ) 但遇到 "["
-FAIL queuelinkedlist.go :: 
-FAIL quicksort.go :: 语法错误: 需要 ) 但遇到 "["
-FAIL sieve.go :: 语法错误: 需要 NAME 但遇到 "<-"
-FAIL singlylinkedlist.go :: 语法错误: 需要 NAME 但遇到 "["
-FAIL stackarray.go :: 语法错误: 需要 ; 但遇到 "["
+==== GO 11/11 ====
+ok   bubblesort.go 
+ok   dijkstra.go 
+ok   fibonacci.go 
+ok   insertionsort.go 
+ok   knapsack.go 
+ok   mergesort.go 
+ok   queuelinkedlist.go 
+ok   quicksort.go 
+ok   sieve.go 
+ok   singlylinkedlist.go 
+ok   stackarray.go 

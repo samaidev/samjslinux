@@ -262,16 +262,30 @@ class GoInterp {
           this.bindNames(st.lhs, [r.v, !r.closed], env);
           return;
         }
+        // v, ok := m[k] — map 双值读
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = await this.eval(st.rhs[0].x, env);
+          if(mobj && mobj.__gmap){
+            const mkey = await this.eval(st.rhs[0].i, env);
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            this.bindNames(st.lhs, [mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), mhas], env);
+            return;
+          }
+        }
         if(st.rhs.length === 1 && st.lhs.length > 1){
           const v = await this.eval(st.rhs[0], env);
           const parts = v && v.__gtuple ? v.a : [v];
           this.bindNames(st.lhs, parts, env);
           return;
         }
+        // Go 语义: 先全部求值 RHS (支持 a, b := b, a)
+        const svVals = [];
+        for(let i = 0; i < st.rhs.length; i++) svVals.push(await this.eval(st.rhs[i], env));
         for(let i = 0; i < st.lhs.length; i++){
           const nm = this.lhsName(st.lhs[i]);
           if(nm === '_') continue;
-          env.declare(nm || ('tmp' + i), await this.eval(st.rhs[i], env));
+          env.declare(nm || ('tmp' + i), svVals[i]);
         }
         return;
       }
@@ -283,14 +297,31 @@ class GoInterp {
           await this.assignTo(st.lhs[1], !r.closed, env);
           return;
         }
+        // v, ok = m[k] — map 双值读
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = await this.eval(st.rhs[0].x, env);
+          if(mobj && mobj.__gmap){
+            const mkey = await this.eval(st.rhs[0].i, env);
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            await this.assignTo(st.lhs[0], mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), env);
+            await this.assignTo(st.lhs[1], mhas, env);
+            return;
+          }
+        }
         if(st.rhs.length === 1 && st.lhs.length > 1){
           const v = await this.eval(st.rhs[0], env);
           const parts = v && v.__gtuple ? v.a : [v];
           for(let i = 0; i < st.lhs.length; i++) await this.assignTo(st.lhs[i], parts[i] !== undefined ? parts[i] : null, env);
           return;
         }
+        // Go 语义: 多重赋值先全部求值 RHS 再逐个赋值 (支持 a, b = b, a 交换)
+        const rhVals = st.rhs.map((r) => (st.op === '=' ? null : r));
+        if(st.op === '='){
+          for(let i = 0; i < st.rhs.length; i++) rhVals[i] = await this.eval(st.rhs[i], env);
+        }
         for(let i = 0; i < st.lhs.length; i++){
-          if(st.op === '='){ await this.assignTo(st.lhs[i], await this.eval(st.rhs[i], env), env); }
+          if(st.op === '='){ await this.assignTo(st.lhs[i], rhVals[i], env); }
           else {
             const op = st.op.slice(0, -1);
             const cur = await this.eval(st.lhs[i], env);
@@ -829,7 +860,7 @@ class GoInterp {
       case 'int': case 'float': return e.v;
       case 'str': return e.v;
       case 'char': return typeof e.v === 'string' ? e.v.charCodeAt(0) : e.v;
-      case 'ident': { const c = env.cell(e.name); return c ? c.v : (this.modules.get(e.name) || null); }
+      case 'ident': { if(e.name === 'nil') return null; if(e.name === 'true') return true; if(e.name === 'false') return false; const c = env.cell(e.name); return c ? c.v : (this.modules.get(e.name) || null); }
       case 'sel': {
         const raw = this.evalSync(e.x, env);
         const obj = raw && raw.__ptr ? raw.cell.v : raw;
@@ -880,11 +911,22 @@ class GoInterp {
           }
           return m;
         }
-        if(ty.t === 'named'){
+        if(ty.t === 'named' || ty.t === 'sel'){
           const def = this.types.get(ty.name);
           if(def && def.t === 'struct'){
             const s = new GStruct(ty.name);
-            for(const it of e.items) if(it.key !== undefined) s.f.set(it.key, new Cell(this.evalSync(it.v, env)));
+            // 先按声明播种全部字段(位置式字面量/零值访问)
+            const ordered = [];
+            for(const fd of def.fields || []){
+              if(fd.embed){ continue; }
+              const nm = (fd.names && fd.names[0]) || fd.name;
+              if(nm){ s.f.set(nm, new Cell(null)); ordered.push(nm); }
+            }
+            let pos = 0;
+            for(const it of e.items){
+              if(it.key !== undefined) s.f.set(it.key, new Cell(this.evalSync(it.v, env)));
+              else { const nm = ordered[pos++]; if(nm) s.f.set(nm, new Cell(this.evalSync(it.v, env))); }
+            }
             return s;
           }
         }

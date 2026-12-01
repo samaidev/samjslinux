@@ -131,6 +131,7 @@ function parseGo(src){
   const toks = lexGo(src);
   let p = 0;
   let valueCtx = 0; // >0 表示处于"值位置"(赋值右值/实参/return 等), { 才可能是复合字面量
+  let complitOff = 0; // >0 表示 if/for/switch 头部 — Go 规定此处复合字面量必须加括号, { 是语句块
   const peek = () => toks[p];
   const at = (t) => toks[p].t === t;
   const atv = (t, v) => toks[p].t === t && toks[p].v === v;
@@ -331,18 +332,9 @@ function parseGo(src){
   function parseResults(){
     if(at('(')){ const rs = parseParams(); return rs; }
     if(isTypeStart(peek()) || at('NAME')){
-      // 单个无名结果 或 命名结果列表
-      const save = p;
-      try {
-        const ty = parseType();
-        if(at(',') || at('NAME')){
-          // 命名结果
-          p = save;
-          const rs = parseParams();
-          return rs;
-        }
-        return [{name: null, type: ty}];
-      } catch(e){ if(!e || !e.__glexerr) throw e; p = save; throw e; }
+      // 单个无名结果 — Go 语法规定无括号结果只能是单个类型
+      const ty = parseType();
+      return [{name: null, type: ty}];
     }
     return [];
   }
@@ -533,9 +525,11 @@ function parseGo(src){
 
   function parseIf(){
     next();
+    complitOff++;
     let init = null;
     const condOrInit = parseExprOrVarDecl();
-    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); return finishIf(init, _cond); }
+    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); complitOff--; return finishIf(init, _cond); }
+    complitOff--;
     return finishIf(null, condOrInit);
     function finishIf(init, cond){
       const then = parseBlock();
@@ -569,12 +563,14 @@ function parseGo(src){
 
   function parseFor(){
     next();
-    if(at('{')) return {t: 'for', init: null, cond: null, post: null, body: parseBlock()};
+    complitOff++;
+    if(at('{')){ complitOff--; return {t: 'for', init: null, cond: null, post: null, body: parseBlock()}; }
     if(at(';')){
       next();
       const cond0 = at(';') ? null : parseExpr();
       expect(';');
       const post0 = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init: null, cond: cond0, post: post0, body: parseBlock()};
     }
     const save = p;
@@ -592,6 +588,7 @@ function parseGo(src){
           const decl = at(':=');
           next(); next();
           const iter = parseExpr();
+          complitOff--;
           return {t: 'range', key, val, iter, body: parseBlock(), decl};
         }
         p = save;
@@ -604,14 +601,17 @@ function parseGo(src){
       const cond = at(';') ? null : parseExpr();
       expect(';');
       const post = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init, cond, post, body: parseBlock()};
     }
     // for cond {} — 条件是语句包装 {t:'expr'}, 求值时需解包
+    complitOff--;
     return {t: 'for', init: null, cond: init && init.t === 'expr' ? init.e : init, post: null, body: parseBlock()};
   }
 
   function parseSwitch(){
     next();
+    complitOff++;
     let init = null;
     let tag = null;
     let isTypeSwitch = false;
@@ -643,6 +643,7 @@ function parseGo(src){
         } else tag = first;
       }
     }
+    complitOff--;
     expect('{');
     const cases = [];
     while(!at('}')){
@@ -786,7 +787,7 @@ function parseGo(src){
           e = {t: 'sel', x: e, name};
         }
       }
-      else if(at('{') && valueCtx > 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
+      else if(at('{') && valueCtx > 0 && complitOff === 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
       else break;
     }
     return e;

@@ -53,14 +53,18 @@ async function runGo(file){
   const cap = [];
   let src = fs.readFileSync(file, 'utf8');
   const base = path.basename(file, '.go');
-  // dijkstra.go 需要捆绑 graph.go + heapsort.go
-  if(base === 'dijkstra'){
+  // dijkstra.go 需要捆绑 graph.go + heapsort.go; singlylinkedlist.go 需要捆绑 llshared.go
+  if(base === 'singlylinkedlist'){
+    const d = DIR + '/go/';
+    src = ['llshared.go', 'singlylinkedlist.go'].map(f => fs.readFileSync(d + f, 'utf8').replace(/^package \w+/m, '').replace(/^import [\s\S]*?\n\n/m, '').trim()).join('\n\n');
+  } else if(base === 'dijkstra'){
     const d = DIR + '/go/';
     src = [dijkstra_bundle(d), fs.readFileSync(path.join(__dirname, 'go_drivers', 'dijkstra.driver.txt'), 'utf8')].join('\n\n');
   } else if(base === 'maxheap'){
     src = src + '\n\n' + fs.readFileSync(path.join(__dirname, 'go_drivers', 'maxheap.driver.txt'), 'utf8');
   }
-  const isMain = /package main/.test(src) || /func main\(/.test(src);
+  const srcNoComments = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const isMain = /package main/.test(srcNoComments) || /func main\(/.test(srcNoComments);
   if(!isMain){
     src = 'package main\n' + src.replace(/^package \w+/m, '').trim() + '\n\n' + fs.readFileSync(path.join(__dirname, 'go_drivers', base + '.driver.txt'), 'utf8');
   } else {
@@ -95,7 +99,7 @@ function errKind(error){
     const r = await runCpp(DIR + '/cpp/' + f);
     results.cpp.push({file: f, ...r, kind: errKind(r.error)});
   }
-  const goLibs = fs.readdirSync(DIR + '/go').filter(f => f !== 'graph.go' && f !== 'heapsort.go');
+  const goLibs = fs.readdirSync(DIR + '/go').filter(f => f !== 'graph.go' && f !== 'heapsort.go' && f !== 'llshared.go');
   for(const f of goLibs){
     const r = await runGo(DIR + '/go/' + f);
     results.go.push({file: f, ...r, kind: errKind(r.error)});
