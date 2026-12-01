@@ -264,8 +264,21 @@ function parsePy(toks){
       case 'class': return parseClass();
       case 'try': return parseTry();
       case 'with': return parseWith();
-      case 'at': { // 装饰器
-        err('暂不支持装饰器语法 (@)', t.line);
+      case '@': case 'at': { // 装饰器: @表达式 连续收集, 附着到紧随的 def/class
+        const decos = [];
+        while(at('@') || at('at')){
+          next();
+          skipNlSemis();
+          decos.push(parseExpr());
+          skipNlSemis();
+        }
+        const target = parseStatement();
+        if(Array.isArray(target)){
+          for(const st of target) if(st && (st.t === 'def' || st.t === 'class')) st.decos = decos.concat(st.decos || []);
+          return target;
+        }
+        if(target && (target.t === 'def' || target.t === 'class')){ target.decos = decos.concat(target.decos || []); return target; }
+        err('装饰器后应为 def/class', target && target.line);
         return null;
       }
       default: {
@@ -367,7 +380,21 @@ function parsePy(toks){
     const params = parseParams();
     if(at('->')){ next(); parseExpr(); } // 返回注解忽略
     const body = parseBlock();
-    return {t: 'def', name, params, body, line};
+    // 生成器检测: 函数体内含 yield (不深入嵌套 def/lambda/class)
+    let hasYield = false;
+    (function scan(sts){
+      for(const st of sts){
+        if(!st || typeof st !== 'object') continue;
+        if(st.t === 'yield') hasYield = true;
+        if(st.t === 'def' || st.t === 'lambda' || st.t === 'class') continue;
+        for(const k of Object.keys(st)){
+          const v = st[k];
+          if(Array.isArray(v)){ for(const x of v) if(x && typeof x === 'object' && typeof x.t === 'string') scan([x]); }
+          else if(v && typeof v === 'object' && typeof v.t === 'string') scan([v]);
+        }
+      }
+    })(body);
+    return {t: 'def', name, params, body, line, isGenerator: hasYield};
   }
 
   function parseClass(){
@@ -491,6 +518,12 @@ function parsePy(toks){
     }
     switch(t.t){
       case 'pass': next(); return {t: 'pass', line: t.line};
+      case 'yield': {
+        next();
+        let ye = null;
+        if(!at('NEWLINE') && !at(':') && !at(')') && !at(']') && !at('}') && !at(',') && !at('EOF')) ye = parseExpr();
+        return {t: 'yield', e: ye, line: t.line};
+      }
       case 'break': next(); return {t: 'brk', line: t.line};
       case 'continue': next(); return {t: 'cnt', line: t.line};
       case 'return': {
@@ -894,7 +927,13 @@ function parsePy(toks){
       case 'not': case '-': case '+': return parseFactor();
       case 'lambda': return parseLambda();
       case 'await': err('暂不支持 await', t.line); return null;
-      case 'yield': err('暂不支持 yield 生成器函数 (可改用返回列表)', t.line); return null;
+      case 'yield': {
+        next();
+        let ye = null;
+        // yield [表达式] — 行尾/:/)/] /空 跟随则无值
+        if(!at('NEWLINE') && !at(':') && !at(')') && !at(']') && !at('}') && !at(',') && !at('EOF')) ye = parseExpr();
+        return {t: 'yield', e: ye, line: t.line};
+      }
     }
     err('语法错误: 意外的 ' + tokDesc(t), t.line);
     return null;
@@ -1392,6 +1431,11 @@ class Interp {
   /* --- 语句执行 --- */
   exec(st, env){
     switch(st.t){
+      case 'yield': {
+        const yv = st.e ? this.eval(st.e, env) : null;
+        if(this.genStack && this.genStack.length) this.genStack[this.genStack.length - 1].push(yv);
+        return;
+      }
       case 'expr': this.eval(st.e, env); return;
       case 'assign': {
         const val = this.eval(st.e, env);
@@ -1437,8 +1481,15 @@ class Interp {
       }
       case 'def': {
         const defs = st.params.filter(pp => pp.def).map(pp => this.eval(pp.def, env));
-        const fn = new PyFunc({name: st.name, params: st.params, body: st.body, env, defs, iv: this});
+        let fn = new PyFunc({name: st.name, params: st.params, body: st.body, env, defs, iv: this, isGenerator: !!st.isGenerator});
         env.setGlobalAware(st.name, fn, this.modEnv);
+        if(st.decos && st.decos.length){
+          for(const d of st.decos){
+            const dv = this.eval(d, env);
+            fn = callValue(dv, [fn], {}, 0) || fn;
+            env.setGlobalAware(st.name, fn, this.modEnv);
+          }
+        }
         return;
       }
       case 'class': {
@@ -1634,7 +1685,19 @@ class Interp {
   importModule(name, line){
     if(this.modCache.has(name)) return this.modCache.get(name);
     const factories = globalThis.__pyModules || {};
-    if(!factories[name]) throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)");
+    if(!factories[name]){
+      // 子模块导入: collections.abc → 先导入父模块, 再取其属性命名空间
+      const dot = name.lastIndexOf('.');
+      if(dot > 0){
+        const parentName = name.slice(0, dot);
+        try {
+          const parent = this.importModule(parentName, line);
+          const sub = parent.ns && parent.ns.get(name.slice(dot + 1));
+          if(sub){ this.modCache.set(name, sub); return sub; }
+        } catch(e2){ /* 父模块不存在则按原逻辑报错 */ }
+      }
+      throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)");
+    }
     const mod = factories[name](this);
     this.modCache.set(name, mod);
     return mod;
@@ -2075,6 +2138,8 @@ function pyIndexNorm(k, len){
 }
 
 function pyGetIndex(o, k, line){
+  // 元组索引 m[i, j] → 嵌套链式索引 (numpy 风格)
+  if(k && k.__tup){ let cur = o; for(const part of k.a) cur = pyGetIndex(cur, part, line); return cur; }
   if(Array.isArray(o)){
     if(typeof k === 'number') return o[pyIndexNorm(k, o.length)];
     throw new PyErr('TypeError', 'list 索引必须是 int');
@@ -2320,6 +2385,18 @@ function callValue(f, args, kw, line){
           for(const k of Object.keys(kw)) d.m.set(hashKey(k), [k, kw[k]]);
           fenv.setLocal(pp.name, d);
         }
+      }
+      if(f.isGenerator){
+        // 生成器: 急切物化 — yield 值收集为列表返回 (有界生成器语义完备)
+        if(!iv.genStack) iv.genStack = [];
+        const collected = [];
+        iv.genStack.push(collected);
+        try {
+          iv.execBlock(f.body, fenv);
+        } finally {
+          iv.genStack.pop();
+        }
+        return collected;
       }
       try {
         iv.execBlock(f.body, fenv);
@@ -3841,6 +3918,10 @@ globalThis.__pyModules = {
   collections(iv){
     const m = new PyModule('collections');
     const {PyDict: D2} = globalThis.__pyTypes;
+    // collections.abc 子模块: 抽象基类占位 (仅用于类型注解/isinstance)
+    const abc = new PyModule('collections.abc');
+    for(const nm of ['Iterator','Iterable','Hashable','Sized','Callable','Sequence','MutableSequence','Mapping','MutableMapping','Set','MutableSet','Container','Generator','Reversible','Collection','KeysView','ValuesView','ItemsView','ABC']) abc.ns.set(nm, new PyNative(nm, (a) => a[0]));
+    m.ns.set('abc', abc);
     // Counter: 带 __counter 标记的 dict
     m.ns.set('Counter', new PyNative('Counter', (args, kw) => {
       const d = new D2();
@@ -3889,9 +3970,71 @@ globalThis.__pyModules = {
     }));
     return m;
   },
+  numpy(iv){
+    const m = new PyModule('numpy');
+    const {PyDict: D3} = globalThis.__pyTypes;
+    // np.array: 二维/一维嵌套列表直接返回 (引擎列表运算即矩阵运算)
+    m.ns.set('array', new PyNative('array', (a) => a.length ? a[0] : []));
+    // np.dot: 矩阵乘 / 向量点积
+    m.ns.set('dot', new PyNative('dot', (a) => {
+      const x = a[0], y = a[1];
+      if(!Array.isArray(x) || !Array.isArray(y)) throw new PyErr('TypeError', 'np.dot 需要数组参数');
+      const isVec = (v) => v.length && !Array.isArray(v[0]);
+      if(isVec(x) && isVec(y)){
+        let s2 = 0; for(let i = 0; i < Math.min(x.length, y.length); i++) s2 += pyToNum(x[i]) * pyToNum(y[i]); return s2;
+      }
+      if(!isVec(x) && !isVec(y)){
+        const out = [];
+        for(let i = 0; i < x.length; i++){
+          const row = [];
+          for(let j = 0; j < (y[0] ? y[0].length : 0); j++){
+            let s2 = 0;
+            for(let k = 0; k < x[i].length; k++) s2 += pyToNum(x[i][k]) * pyToNum(y[k][j]);
+            row.push(s2);
+          }
+          out.push(row);
+        }
+        return out;
+      }
+      throw new PyErr('ValueError', 'np.dot: 维度不匹配');
+    }));
+    // np.linalg.matrix_power: 矩阵自乘 n 次
+    const linalg = new PyModule('numpy.linalg');
+    linalg.ns.set('matrix_power', new PyNative('matrix_power', (a) => {
+      let base = a[0]; let n2 = pyToNum(a[1]);
+      const idn = base.map((r, i) => r.map((_, j) => (i === j ? 1 : 0)));
+      let result = idn;
+      while(n2 > 0){ if(n2 & 1) result = m.ns.get('dot').fn([result, base]); base = m.ns.get('dot').fn([base, base]); n2 >>= 1; }
+      return result;
+    }));
+    m.ns.set('linalg', linalg);
+    m.ns.set('ndarray', new PyNative('ndarray', (a) => a.length ? a[0] : []));
+    m.ns.set('eye', new PyNative('eye', (a) => { const n2 = pyToNum(a[0]); return Array.from({length: n2}, (_, i) => Array.from({length: n2}, (_, j) => (i === j ? 1 : 0))); }));
+    m.ns.set('zeros', new PyNative('zeros', (a) => { const sh = a[0]; const mk = (dims) => dims.length === 1 ? Array.from({length: dims[0]}, () => 0) : Array.from({length: dims[0]}, () => mk(dims.slice(1))); return mk(sh); }));
+    m.ns.set('ones', new PyNative('ones', (a) => { const sh = a[0]; const mk = (dims) => dims.length === 1 ? Array.from({length: dims[0]}, () => 1) : Array.from({length: dims[0]}, () => mk(dims.slice(1))); return mk(sh); }));
+    return m;
+  },
   functools(iv){
     const m = new PyModule('functools');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    // cache / lru_cache — 记忆化装饰器 (按实参哈希缓存返回值)
+    const mkMemo = () => {
+      const memo = new Map();
+      return (a) => {
+        const fn = a[0];
+        const key = () => a.map((x) => { const s = pyStr(x); return s; }).join('\u0001');
+        const wrapped = new PyNative(fn && fn.name ? fn.name : 'memo', (aa, kw) => {
+          const k = aa.map((x) => pyStr(x)).join('\u0001') + (kw && Object.keys(kw).length ? '?' + JSON.stringify(kw) : '');
+          if(memo.has(k)) return memo.get(k);
+          const r = callValue(fn, aa, kw || {}, 0);
+          memo.set(k, r);
+          return r;
+        });
+        return wrapped;
+      };
+    };
+    N('cache', mkMemo());
+    N('lru_cache', mkMemo());
     N('reduce', (a) => {
       const fn = a[0], seq = collectIter(iv, a[1], 0);
       let acc = a.length > 2 ? a[2] : null, i = 0;

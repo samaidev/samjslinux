@@ -1453,6 +1453,10 @@ globalThis.__pyModules = {
   collections(iv){
     const m = new PyModule('collections');
     const {PyDict: D2} = globalThis.__pyTypes;
+    // collections.abc 子模块: 抽象基类占位 (仅用于类型注解/isinstance)
+    const abc = new PyModule('collections.abc');
+    for(const nm of ['Iterator','Iterable','Hashable','Sized','Callable','Sequence','MutableSequence','Mapping','MutableMapping','Set','MutableSet','Container','Generator','Reversible','Collection','KeysView','ValuesView','ItemsView','ABC']) abc.ns.set(nm, new PyNative(nm, (a) => a[0]));
+    m.ns.set('abc', abc);
     // Counter: 带 __counter 标记的 dict
     m.ns.set('Counter', new PyNative('Counter', (args, kw) => {
       const d = new D2();
@@ -1501,9 +1505,71 @@ globalThis.__pyModules = {
     }));
     return m;
   },
+  numpy(iv){
+    const m = new PyModule('numpy');
+    const {PyDict: D3} = globalThis.__pyTypes;
+    // np.array: 二维/一维嵌套列表直接返回 (引擎列表运算即矩阵运算)
+    m.ns.set('array', new PyNative('array', (a) => a.length ? a[0] : []));
+    // np.dot: 矩阵乘 / 向量点积
+    m.ns.set('dot', new PyNative('dot', (a) => {
+      const x = a[0], y = a[1];
+      if(!Array.isArray(x) || !Array.isArray(y)) throw new PyErr('TypeError', 'np.dot 需要数组参数');
+      const isVec = (v) => v.length && !Array.isArray(v[0]);
+      if(isVec(x) && isVec(y)){
+        let s2 = 0; for(let i = 0; i < Math.min(x.length, y.length); i++) s2 += pyToNum(x[i]) * pyToNum(y[i]); return s2;
+      }
+      if(!isVec(x) && !isVec(y)){
+        const out = [];
+        for(let i = 0; i < x.length; i++){
+          const row = [];
+          for(let j = 0; j < (y[0] ? y[0].length : 0); j++){
+            let s2 = 0;
+            for(let k = 0; k < x[i].length; k++) s2 += pyToNum(x[i][k]) * pyToNum(y[k][j]);
+            row.push(s2);
+          }
+          out.push(row);
+        }
+        return out;
+      }
+      throw new PyErr('ValueError', 'np.dot: 维度不匹配');
+    }));
+    // np.linalg.matrix_power: 矩阵自乘 n 次
+    const linalg = new PyModule('numpy.linalg');
+    linalg.ns.set('matrix_power', new PyNative('matrix_power', (a) => {
+      let base = a[0]; let n2 = pyToNum(a[1]);
+      const idn = base.map((r, i) => r.map((_, j) => (i === j ? 1 : 0)));
+      let result = idn;
+      while(n2 > 0){ if(n2 & 1) result = m.ns.get('dot').fn([result, base]); base = m.ns.get('dot').fn([base, base]); n2 >>= 1; }
+      return result;
+    }));
+    m.ns.set('linalg', linalg);
+    m.ns.set('ndarray', new PyNative('ndarray', (a) => a.length ? a[0] : []));
+    m.ns.set('eye', new PyNative('eye', (a) => { const n2 = pyToNum(a[0]); return Array.from({length: n2}, (_, i) => Array.from({length: n2}, (_, j) => (i === j ? 1 : 0))); }));
+    m.ns.set('zeros', new PyNative('zeros', (a) => { const sh = a[0]; const mk = (dims) => dims.length === 1 ? Array.from({length: dims[0]}, () => 0) : Array.from({length: dims[0]}, () => mk(dims.slice(1))); return mk(sh); }));
+    m.ns.set('ones', new PyNative('ones', (a) => { const sh = a[0]; const mk = (dims) => dims.length === 1 ? Array.from({length: dims[0]}, () => 1) : Array.from({length: dims[0]}, () => mk(dims.slice(1))); return mk(sh); }));
+    return m;
+  },
   functools(iv){
     const m = new PyModule('functools');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    // cache / lru_cache — 记忆化装饰器 (按实参哈希缓存返回值)
+    const mkMemo = () => {
+      const memo = new Map();
+      return (a) => {
+        const fn = a[0];
+        const key = () => a.map((x) => { const s = pyStr(x); return s; }).join('\u0001');
+        const wrapped = new PyNative(fn && fn.name ? fn.name : 'memo', (aa, kw) => {
+          const k = aa.map((x) => pyStr(x)).join('\u0001') + (kw && Object.keys(kw).length ? '?' + JSON.stringify(kw) : '');
+          if(memo.has(k)) return memo.get(k);
+          const r = callValue(fn, aa, kw || {}, 0);
+          memo.set(k, r);
+          return r;
+        });
+        return wrapped;
+      };
+    };
+    N('cache', mkMemo());
+    N('lru_cache', mkMemo());
     N('reduce', (a) => {
       const fn = a[0], seq = collectIter(iv, a[1], 0);
       let acc = a.length > 2 ? a[2] : null, i = 0;

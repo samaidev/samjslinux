@@ -1,8 +1,7 @@
-==== PY 11/12 ====
+==== PY 12/12 ====
 ok   bubble_sort.py 
 ok   dijkstra.py 
-FAIL fibonacci.py :: 
-SyntaxError: 暂不支持 yield 生成器函数 (可改用返回列表)
+ok   fibonacci.py 
 ok   knuth_morris_pratt.py 
 ok   longest_common_subsequence.py 
 ok   merge_sort.py 
@@ -15,7 +14,7 @@ ok   stack_with_doubly_linked_list.py
 ==== CPP 3/6 ====
 ok   binary_search_tree.cpp 
 ok   bubble_sort.cpp 
-FAIL dijkstra.cpp :: 语法错误: 意外的 ">"
+FAIL dijkstra.cpp :: 
 FAIL insertion_sort.cpp :: 
 FAIL merge_sort.cpp :: 
 ok   quick_sort.cpp 

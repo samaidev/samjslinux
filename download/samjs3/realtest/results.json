@@ -16,10 +16,10 @@
     },
     {
       "file": "fibonacci.py",
-      "ok": false,
-      "out": "",
-      "error": "  File \"<string>\", line 68\nSyntaxError: 暂不支持 yield 生成器函数 (可改用返回列表)\n",
-      "kind": "\nSyntaxError: 暂不支持 yield 生成器函数 (可改用返回列表)"
+      "ok": true,
+      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 999.9275 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 17.0330 s\nfib_matrix_np runtime: 999.9275 µs\n",
+      "error": "",
+      "kind": ""
     },
     {
       "file": "knuth_morris_pratt.py",
@@ -103,9 +103,9 @@
     {
       "file": "dijkstra.cpp",
       "ok": false,
-      "out": "",
-      "error": "main.cpp:48: error: 语法错误: 意外的 \">\"\n",
-      "kind": "语法错误: 意外的 \">\""
+      "out": "Initiatinig Predefined Tests...\nInitiating Test 1...\nterminate called after throwing an instance of nullptr\n",
+      "error": "",
+      "kind": ""
     },
     {
       "file": "insertion_sort.cpp",

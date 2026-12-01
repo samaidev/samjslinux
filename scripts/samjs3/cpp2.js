@@ -358,6 +358,7 @@ class CppInterp {
         return;
       }
       case 'expr': await this.eval(st.e, env); return;
+      case 'commaexpr': { let last2 = null; for(const ce of st.exprs) last2 = await this.eval(ce, env); return; }
       case 'if': {
         if(this.truthy(await this.eval(st.cond, env))) await this.exec(st.then, env);
         else if(st.els) await this.exec(st.els, env);
@@ -601,6 +602,14 @@ class CppInterp {
         const c = env.cell(e.name);
         if(c){ let v = c.v; if(v && v.__ref && !v.__ptrflag) v = v.get(); return v; }
         if(typeof globalThis.__cppTraceName === 'function') globalThis.__cppTraceName(e.name);
+        if(e.name.endsWith('::ctor')){
+          const bn = e.name.slice(0, -6);
+          if(bn === 'vector' || bn === 'priority_queue' || bn === 'queue' || bn === 'stack' || bn === 'deque' || bn === 'list' || bn === 'set' || bn === 'map') return {__emptyctor: bn};
+        }
+        if(e.name.includes('numeric_limits')){
+          const mnl = /numeric_limits<([^>]*)>/.exec(e.name);
+          return {__nlim: mnl ? mnl[1] : 'int'};
+        }
         if(e.name.includes('::')){
           const parts = e.name.split('::');
           const cls = this.findClass(parts[0]);
@@ -1025,7 +1034,15 @@ class CppInterp {
     return isNaN(n2) ? 0 : n2;
   }
   async evalCall(e, env){
-    const f = await this.eval(e.f, env);
+    let f = await this.eval(e.f, env);
+    if(f && f.__emptyctor) return [];
+    if(f && f.__nlim){
+      const tn = f.__nlim;
+      const fn = /(::)(\w+)$/.exec(e.f.name || '');
+      const op = fn ? fn[2] : (e.f.name || '').endsWith('max') ? 'max' : 'min';
+      if(op === 'max' || op === 'lowest') return tn === 'int' ? 2147483647 : Number.MAX_SAFE_INTEGER;
+      return tn === 'int' ? -2147483648 : -Number.MAX_SAFE_INTEGER;
+    }
     const args = [];
     for(const a of e.args){
       // 左值参数包装: 引用形参可绑定, 值形参取 __val

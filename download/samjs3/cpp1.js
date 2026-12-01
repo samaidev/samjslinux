@@ -276,6 +276,28 @@ function parseCpp(src, knownClasses){
   }
   function parsePostfix(){
     let e = parsePrimary();
+    // 表达式位置的模板构造: std::vector<int>() — 剥前缀后是 vector < 类型表 > ( )
+    if(e.t === 'ident' && !e.name.includes('::') && at('<')){
+      const saveT = p;
+      try {
+        next();
+        let d2 = 1, typeish = true;
+        while(d2 > 0 && !at('EOF')){
+          if(at('<')){ d2++; next(); continue; }
+          if(at('>')){ d2--; next(); continue; }
+          if(at('>>')){ d2 -= 2; next(); continue; }
+          const tk = peek();
+          if(!(tk.t === 'NAME' || tk.t === ',' || isTypeName(tk) || BUILTIN_TYPES.has(tk.t))){ typeish = false; break; }
+          next();
+        }
+        if(typeish && d2 === 0 && at('(') ){
+          // 确认是临时对象构造: 模板实参表后跟调用括号
+          e = {t: 'ident', name: e.name + '::ctor'};
+        } else {
+          p = saveT;
+        }
+      } catch(e2){ if(!e2 || !e2.__clexerr) throw e2; p = saveT; }
+    }
     while(true){
       if(at('(')){ e = parseCall(e); continue; }
       if(at('[')){ next(); const i = parseExpr(); expect(']'); e = {t: 'index', x: e, i}; continue; }
@@ -663,7 +685,37 @@ function parseCpp(src, knownClasses){
         next();
         let nsName = at('NAME') ? next().v : '';
         while(at('::')){ next(); nsName += '::' + expect('NAME').v; }
-        const body = parseBlock();
+        // 体内容是"声明序列": 函数/变量/嵌套 namespace — 复用函数探测, 避免把 T f(...) 当构造初始化
+        expect('{');
+        const body = [];
+        while(!at('}') && !at('EOF')){
+          const save2 = p;
+          let handled = false;
+          if(isTypeName(peek()) || at('const') || at('constexpr') || at('static') || at('inline')){
+            try {
+              const probe2 = parseType();
+              if((at('NAME') || (peek().v && CKW.has(peek().t)))){
+                const nname2 = next().v;
+                if(at('(')){
+                  p = save2;
+                  body.push(parseFunc());
+                  handled = true;
+                } else if(at(';') || at('=') || at(',') || at('[')){
+                  p = save2;
+                  const gv2 = parseDeclStmt();
+                  body.push(gv2);
+                  handled = true;
+                } else { p = save2; }
+              } else { p = save2; }
+            } catch(e2){ if(!e2 || !e2.__clexerr) throw e2; p = save2; }
+          }
+          if(!handled){
+            const st2 = parseStmt();
+            if(Array.isArray(st2)) body.push(...st2); else body.push(st2);
+          }
+          while(at(';')) next();
+        }
+        expect('}');
         return {t: 'namespace', name: nsName, body};
       }
       case 'template': return parseTemplate();
@@ -673,6 +725,13 @@ function parseCpp(src, knownClasses){
     if(looksLikeDecl()) return parseDeclStmt();
     // 表达式语句
     const e = parseExpr();
+    if(at(',')){
+      // 逗号运算符: s = 4, t = 3 — 顺序求值取最后一个
+      const exprs = [e];
+      while(at(',')){ next(); exprs.push(parseExpr()); }
+      expect(';');
+      return {t: 'commaexpr', exprs};
+    }
     expect(';');
     return {t: 'expr', e};
   }

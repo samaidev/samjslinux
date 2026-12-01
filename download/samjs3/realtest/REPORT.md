@@ -7,7 +7,7 @@
 
 | 引擎 | 真实文件通过 | 说明 |
 | --- | --- | --- |
-| Python | **12/12 (100%)** | 全部真实文件直接跑通 |
+| Python | **12/12 (100%)** | 全部真实文件直接跑通(含生成器/装饰器/numpy 垫片) |
 | C++ | **3/6 (50%)** | bubble_sort / binary_search_tree / quick_sort 通过 |
 | Go | **11/11 (100%)** | 全部真实文件直接跑通(含泛型/方向 channel/堆接口) |
 
@@ -23,7 +23,11 @@ sieve_of_eratosthenes(筛法) · quick_sort · merge_sort · bubble_sort(含 tim
 
 **未通过(已定位根因)**:
 - merge_sort / insertion_sort: 指针区间语义 `vector<int> L(arr+l, arr+l+n1)` 与 `(*arr)[i]` 混用 — 已实现 `__ptrarith` 指针算术与指针参数绑定, 剩余一个下标场景抛错(指针与裸数组双重语义冲突), 需继续调试
-- dijkstra.cpp: `std::vector<std::vector<std::pair<int,int>>>` 三重模板闭合 `>>>` 在个别表达式上下文仍解析失败
+- dijkstra.cpp: **解析已全部通过**(本轮修复 namespace 体内函数/变量探测、逗号运算符语句 `s = 4, t = 3`、`std::numeric_limits<T>::max()` 表达式上下文、表达式位置临时模板构造 `std::vector<T>()`), 现推进到运行时 — Test 1 中抛出异常被 terminate 捕获, 待定位(疑似 priority_queue 比较器或空堆 top)
+
+**本轮为通过真实代码而新增的引擎能力(Python)**: yield 生成器(语句级解析 + 急切物化, list()/tuple()/for-in 兼容); 装饰器语法 `@expr`(词法令牌 '@' 修正 + 连续装饰器附着 def/class); functools.cache/lru_cache 记忆化; collections.abc 子模块与点号子模块导入机制; numpy 最小垫片(array/dot/linalg.matrix_power/eye/zeros/ones); 元组索引 `m[i, j]` 链式取值
+
+**本轮新增(C++)**: namespace 体内声明探测(函数 vs 构造初始化变量); 逗号运算符语句 `commaexpr`; `std::numeric_limits<T>::max/min/lowest` 在限定名表达式上下文的拦截; 表达式位置模板构造 `std::vector<T>()` 的类型实参表跳过 + 默认构造
 
 **为通过真实代码而新增的引擎能力**: 函数重载(按实参个数分发) · 命名空间(递归展平 `sorting::bubble_sort` 限定名) · int64_t/uint64_t 等定宽类型 · `std::numeric_limits<T>::max/min` · std::begin/end/assert/is_sorted/size/time/NULL · 花括号字面量 `{10,'c'}`→pair · `>>` 模板闭合令牌分裂 · 指针参数引用语义(__ptrflag) · swap 通过引用交换实参
 

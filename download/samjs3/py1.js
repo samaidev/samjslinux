@@ -264,8 +264,21 @@ function parsePy(toks){
       case 'class': return parseClass();
       case 'try': return parseTry();
       case 'with': return parseWith();
-      case 'at': { // 装饰器
-        err('暂不支持装饰器语法 (@)', t.line);
+      case '@': case 'at': { // 装饰器: @表达式 连续收集, 附着到紧随的 def/class
+        const decos = [];
+        while(at('@') || at('at')){
+          next();
+          skipNlSemis();
+          decos.push(parseExpr());
+          skipNlSemis();
+        }
+        const target = parseStatement();
+        if(Array.isArray(target)){
+          for(const st of target) if(st && (st.t === 'def' || st.t === 'class')) st.decos = decos.concat(st.decos || []);
+          return target;
+        }
+        if(target && (target.t === 'def' || target.t === 'class')){ target.decos = decos.concat(target.decos || []); return target; }
+        err('装饰器后应为 def/class', target && target.line);
         return null;
       }
       default: {
@@ -367,7 +380,21 @@ function parsePy(toks){
     const params = parseParams();
     if(at('->')){ next(); parseExpr(); } // 返回注解忽略
     const body = parseBlock();
-    return {t: 'def', name, params, body, line};
+    // 生成器检测: 函数体内含 yield (不深入嵌套 def/lambda/class)
+    let hasYield = false;
+    (function scan(sts){
+      for(const st of sts){
+        if(!st || typeof st !== 'object') continue;
+        if(st.t === 'yield') hasYield = true;
+        if(st.t === 'def' || st.t === 'lambda' || st.t === 'class') continue;
+        for(const k of Object.keys(st)){
+          const v = st[k];
+          if(Array.isArray(v)){ for(const x of v) if(x && typeof x === 'object' && typeof x.t === 'string') scan([x]); }
+          else if(v && typeof v === 'object' && typeof v.t === 'string') scan([v]);
+        }
+      }
+    })(body);
+    return {t: 'def', name, params, body, line, isGenerator: hasYield};
   }
 
   function parseClass(){
@@ -491,6 +518,12 @@ function parsePy(toks){
     }
     switch(t.t){
       case 'pass': next(); return {t: 'pass', line: t.line};
+      case 'yield': {
+        next();
+        let ye = null;
+        if(!at('NEWLINE') && !at(':') && !at(')') && !at(']') && !at('}') && !at(',') && !at('EOF')) ye = parseExpr();
+        return {t: 'yield', e: ye, line: t.line};
+      }
       case 'break': next(); return {t: 'brk', line: t.line};
       case 'continue': next(); return {t: 'cnt', line: t.line};
       case 'return': {
@@ -894,7 +927,13 @@ function parsePy(toks){
       case 'not': case '-': case '+': return parseFactor();
       case 'lambda': return parseLambda();
       case 'await': err('暂不支持 await', t.line); return null;
-      case 'yield': err('暂不支持 yield 生成器函数 (可改用返回列表)', t.line); return null;
+      case 'yield': {
+        next();
+        let ye = null;
+        // yield [表达式] — 行尾/:/)/] /空 跟随则无值
+        if(!at('NEWLINE') && !at(':') && !at(')') && !at(']') && !at('}') && !at(',') && !at('EOF')) ye = parseExpr();
+        return {t: 'yield', e: ye, line: t.line};
+      }
     }
     err('语法错误: 意外的 ' + tokDesc(t), t.line);
     return null;

@@ -276,6 +276,28 @@ function parseCpp(src, knownClasses){
   }
   function parsePostfix(){
     let e = parsePrimary();
+    // 表达式位置的模板构造: std::vector<int>() — 剥前缀后是 vector < 类型表 > ( )
+    if(e.t === 'ident' && !e.name.includes('::') && at('<')){
+      const saveT = p;
+      try {
+        next();
+        let d2 = 1, typeish = true;
+        while(d2 > 0 && !at('EOF')){
+          if(at('<')){ d2++; next(); continue; }
+          if(at('>')){ d2--; next(); continue; }
+          if(at('>>')){ d2 -= 2; next(); continue; }
+          const tk = peek();
+          if(!(tk.t === 'NAME' || tk.t === ',' || isTypeName(tk) || BUILTIN_TYPES.has(tk.t))){ typeish = false; break; }
+          next();
+        }
+        if(typeish && d2 === 0 && at('(') ){
+          // 确认是临时对象构造: 模板实参表后跟调用括号
+          e = {t: 'ident', name: e.name + '::ctor'};
+        } else {
+          p = saveT;
+        }
+      } catch(e2){ if(!e2 || !e2.__clexerr) throw e2; p = saveT; }
+    }
     while(true){
       if(at('(')){ e = parseCall(e); continue; }
       if(at('[')){ next(); const i = parseExpr(); expect(']'); e = {t: 'index', x: e, i}; continue; }
@@ -663,7 +685,37 @@ function parseCpp(src, knownClasses){
         next();
         let nsName = at('NAME') ? next().v : '';
         while(at('::')){ next(); nsName += '::' + expect('NAME').v; }
-        const body = parseBlock();
+        // 体内容是"声明序列": 函数/变量/嵌套 namespace — 复用函数探测, 避免把 T f(...) 当构造初始化
+        expect('{');
+        const body = [];
+        while(!at('}') && !at('EOF')){
+          const save2 = p;
+          let handled = false;
+          if(isTypeName(peek()) || at('const') || at('constexpr') || at('static') || at('inline')){
+            try {
+              const probe2 = parseType();
+              if((at('NAME') || (peek().v && CKW.has(peek().t)))){
+                const nname2 = next().v;
+                if(at('(')){
+                  p = save2;
+                  body.push(parseFunc());
+                  handled = true;
+                } else if(at(';') || at('=') || at(',') || at('[')){
+                  p = save2;
+                  const gv2 = parseDeclStmt();
+                  body.push(gv2);
+                  handled = true;
+                } else { p = save2; }
+              } else { p = save2; }
+            } catch(e2){ if(!e2 || !e2.__clexerr) throw e2; p = save2; }
+          }
+          if(!handled){
+            const st2 = parseStmt();
+            if(Array.isArray(st2)) body.push(...st2); else body.push(st2);
+          }
+          while(at(';')) next();
+        }
+        expect('}');
         return {t: 'namespace', name: nsName, body};
       }
       case 'template': return parseTemplate();
@@ -673,6 +725,13 @@ function parseCpp(src, knownClasses){
     if(looksLikeDecl()) return parseDeclStmt();
     // 表达式语句
     const e = parseExpr();
+    if(at(',')){
+      // 逗号运算符: s = 4, t = 3 — 顺序求值取最后一个
+      const exprs = [e];
+      while(at(',')){ next(); exprs.push(parseExpr()); }
+      expect(';');
+      return {t: 'commaexpr', exprs};
+    }
     expect(';');
     return {t: 'expr', e};
   }
@@ -1305,6 +1364,7 @@ class CppInterp {
         return;
       }
       case 'expr': await this.eval(st.e, env); return;
+      case 'commaexpr': { let last2 = null; for(const ce of st.exprs) last2 = await this.eval(ce, env); return; }
       case 'if': {
         if(this.truthy(await this.eval(st.cond, env))) await this.exec(st.then, env);
         else if(st.els) await this.exec(st.els, env);
@@ -1548,6 +1608,14 @@ class CppInterp {
         const c = env.cell(e.name);
         if(c){ let v = c.v; if(v && v.__ref && !v.__ptrflag) v = v.get(); return v; }
         if(typeof globalThis.__cppTraceName === 'function') globalThis.__cppTraceName(e.name);
+        if(e.name.endsWith('::ctor')){
+          const bn = e.name.slice(0, -6);
+          if(bn === 'vector' || bn === 'priority_queue' || bn === 'queue' || bn === 'stack' || bn === 'deque' || bn === 'list' || bn === 'set' || bn === 'map') return {__emptyctor: bn};
+        }
+        if(e.name.includes('numeric_limits')){
+          const mnl = /numeric_limits<([^>]*)>/.exec(e.name);
+          return {__nlim: mnl ? mnl[1] : 'int'};
+        }
         if(e.name.includes('::')){
           const parts = e.name.split('::');
           const cls = this.findClass(parts[0]);
@@ -1972,7 +2040,15 @@ class CppInterp {
     return isNaN(n2) ? 0 : n2;
   }
   async evalCall(e, env){
-    const f = await this.eval(e.f, env);
+    let f = await this.eval(e.f, env);
+    if(f && f.__emptyctor) return [];
+    if(f && f.__nlim){
+      const tn = f.__nlim;
+      const fn = /(::)(\w+)$/.exec(e.f.name || '');
+      const op = fn ? fn[2] : (e.f.name || '').endsWith('max') ? 'max' : 'min';
+      if(op === 'max' || op === 'lowest') return tn === 'int' ? 2147483647 : Number.MAX_SAFE_INTEGER;
+      return tn === 'int' ? -2147483648 : -Number.MAX_SAFE_INTEGER;
+    }
     const args = [];
     for(const a of e.args){
       // 左值参数包装: 引用形参可绑定, 值形参取 __val

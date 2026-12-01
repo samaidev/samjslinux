@@ -382,6 +382,11 @@ class Interp {
   /* --- 语句执行 --- */
   exec(st, env){
     switch(st.t){
+      case 'yield': {
+        const yv = st.e ? this.eval(st.e, env) : null;
+        if(this.genStack && this.genStack.length) this.genStack[this.genStack.length - 1].push(yv);
+        return;
+      }
       case 'expr': this.eval(st.e, env); return;
       case 'assign': {
         const val = this.eval(st.e, env);
@@ -427,8 +432,15 @@ class Interp {
       }
       case 'def': {
         const defs = st.params.filter(pp => pp.def).map(pp => this.eval(pp.def, env));
-        const fn = new PyFunc({name: st.name, params: st.params, body: st.body, env, defs, iv: this});
+        let fn = new PyFunc({name: st.name, params: st.params, body: st.body, env, defs, iv: this, isGenerator: !!st.isGenerator});
         env.setGlobalAware(st.name, fn, this.modEnv);
+        if(st.decos && st.decos.length){
+          for(const d of st.decos){
+            const dv = this.eval(d, env);
+            fn = callValue(dv, [fn], {}, 0) || fn;
+            env.setGlobalAware(st.name, fn, this.modEnv);
+          }
+        }
         return;
       }
       case 'class': {
@@ -624,7 +636,19 @@ class Interp {
   importModule(name, line){
     if(this.modCache.has(name)) return this.modCache.get(name);
     const factories = globalThis.__pyModules || {};
-    if(!factories[name]) throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)");
+    if(!factories[name]){
+      // 子模块导入: collections.abc → 先导入父模块, 再取其属性命名空间
+      const dot = name.lastIndexOf('.');
+      if(dot > 0){
+        const parentName = name.slice(0, dot);
+        try {
+          const parent = this.importModule(parentName, line);
+          const sub = parent.ns && parent.ns.get(name.slice(dot + 1));
+          if(sub){ this.modCache.set(name, sub); return sub; }
+        } catch(e2){ /* 父模块不存在则按原逻辑报错 */ }
+      }
+      throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)");
+    }
     const mod = factories[name](this);
     this.modCache.set(name, mod);
     return mod;
@@ -1065,6 +1089,8 @@ function pyIndexNorm(k, len){
 }
 
 function pyGetIndex(o, k, line){
+  // 元组索引 m[i, j] → 嵌套链式索引 (numpy 风格)
+  if(k && k.__tup){ let cur = o; for(const part of k.a) cur = pyGetIndex(cur, part, line); return cur; }
   if(Array.isArray(o)){
     if(typeof k === 'number') return o[pyIndexNorm(k, o.length)];
     throw new PyErr('TypeError', 'list 索引必须是 int');
@@ -1310,6 +1336,18 @@ function callValue(f, args, kw, line){
           for(const k of Object.keys(kw)) d.m.set(hashKey(k), [k, kw[k]]);
           fenv.setLocal(pp.name, d);
         }
+      }
+      if(f.isGenerator){
+        // 生成器: 急切物化 — yield 值收集为列表返回 (有界生成器语义完备)
+        if(!iv.genStack) iv.genStack = [];
+        const collected = [];
+        iv.genStack.push(collected);
+        try {
+          iv.execBlock(f.body, fenv);
+        } finally {
+          iv.genStack.pop();
+        }
+        return collected;
       }
       try {
         iv.execBlock(f.body, fenv);
