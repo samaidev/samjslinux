@@ -51,6 +51,7 @@ fetch /tmp/realcode/go/singlylinkedlist.go   $GO/structure/linkedlist/singlylink
 fetch /tmp/realcode/go/dijkstra.go           $GO/graph/dijkstra.go
 fetch /tmp/realcode/go/graph.go              $GO/graph/graph.go
 fetch /tmp/realcode/go/heapsort.go           $GO/sort/heapsort.go
+fetch /tmp/realcode/go/llshared.go           $GO/structure/linkedlist/shared.go
 
 echo "--- counts ---"
 ls /tmp/realcode/py | wc -l; ls /tmp/realcode/cpp | wc -l; ls /tmp/realcode/go | wc -l

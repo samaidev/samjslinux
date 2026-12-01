@@ -144,6 +144,10 @@ function parseCpp(src, knownClasses){
     } else if(t0.t === 'int' || t0.t === 'double' || t0.t === 'float' || t0.t === 'bool' || t0.t === 'char' || t0.t === 'void'){
       next();
       base = t0.t;
+    } else if(t0.t === 'NAME' && toks[p+1] && toks[p+1].t === '<'){
+      // 模板 id 作类型 (greater<T> / less<T> 等比较器)
+      next();
+      base = t0.v;
     } else cerr2('语法错误: 期望类型, 遇到 ' + tokDesc(t0), t0.line);
     // 模板实参 vector<int> / map<string,int>
     const targs = [];
@@ -154,10 +158,15 @@ function parseCpp(src, knownClasses){
       while(true){
         if(at('<')){ depth++; next(); targs.push('<'); continue; }
         if(at('>')){ depth--; targsDepth = depth; if(depth === 0){ next(); break; } next(); targs.push('>'); continue; }
-        if(at('>>')){ toks[p] = {t: '>', line: peek().line}; continue; } // '>>' 分裂: 每层消一个 '>'
+        if(at('>>')){ // '>>' 分裂: 拆成两个完整 '>' 令牌 (各层各消一个, 不丢闭合)
+          toks[p] = {t: '>', line: peek().line};
+          toks.splice(p + 1, 0, {t: '>', line: peek().line});
+          continue;
+        }
         if(at(',')){ next(); targs.push(','); continue; }
         // 实参: 类型或字面量
-        if(isTypeName(peek()) || at('int') || at('double') || at('string')){ const ty = parseType(); targs.push({t: 'targ', type: ty}); }
+        // NAME 后跟 '<' 视为模板 id (greater<pair<int,int>> 等比较器)
+        if(isTypeName(peek()) || at('int') || at('double') || at('string') || (peek().t === 'NAME' && toks[p+1] && toks[p+1].t === '<')){ const ty = parseType(); targs.push({t: 'targ', type: ty}); }
         else targs.push(parseExpr());
         // 内层类型可能已消耗 >> — 外层若见非模板标记则结束
         if(!at('<') && !at('>') && !at('>>') && !at(',')) break;

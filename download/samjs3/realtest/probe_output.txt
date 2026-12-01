@@ -11,12 +11,12 @@ ok   prime_check.py
 ok   quick_sort.py 
 ok   sieve_of_eratosthenes.py 
 ok   stack_with_doubly_linked_list.py 
-==== CPP 3/6 ====
+==== CPP 6/6 ====
 ok   binary_search_tree.cpp 
 ok   bubble_sort.cpp 
-FAIL dijkstra.cpp :: 
-FAIL insertion_sort.cpp :: 
-FAIL merge_sort.cpp :: 
+ok   dijkstra.cpp 
+ok   insertion_sort.cpp 
+ok   merge_sort.cpp 
 ok   quick_sort.cpp 
 ==== GO 11/11 ====
 ok   bubblesort.go 

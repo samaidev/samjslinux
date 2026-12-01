@@ -106,7 +106,8 @@ class CppInterp {
       catch(e){
         if(e && e.__throw){
           const vd = typeof e.v === 'string' ? ' (' + e.v + ')' : '';
-          this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + vd + '\n');
+          const dbg = ' v=' + (e.v === null ? 'null' : e.v === undefined ? 'undef' : (e.v.message ? String(e.v.message).slice(0, 60) : this.cppTypeName(e.v))) + (e.__nativename ? ' [native:' + e.__nativename + ']' : '') + (e.stack ? ' [JS@' + e.stack.split('\n').slice(1, 6).map(x => x.trim().replace(/^at /, '').slice(0, 55)).join(' <- ') + ']' : '');
+          this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + vd + dbg + '\n');
           return {ok: false, code: 134};
         }
         throw e;
@@ -350,7 +351,9 @@ class CppInterp {
             v = new Array(sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
             v.__carray = true;
           } else if(st.type && !st.type.ptr && !st.type.ref && this.findClass(st.type.name)){
-            v = await this.construct(st.type.name, []);
+            v = await this.construct(st.type.name, [], st.type);
+          } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(st.type.name)){
+            v = this.constructContainer(st.type.name, [], st.type);
           } else v = this.defaultOf(st.type);
           const c = env.declare(sp.name, v);
           if(v && v.__cppobj && !st.isStatic) env.trackDtor(v);
@@ -541,6 +544,21 @@ class CppInterp {
     if(ctor) await this.runCtor(obj, ctor, args, this.globals);
     return obj;
   }
+  deepCopyValue(v){
+    if(Array.isArray(v)) return v.map((x) => this.deepCopyValue(x));
+    if(v && v.__pair) return new CppPair(this.deepCopyValue(v.first), this.deepCopyValue(v.second));
+    if(v && v.__cppmap){
+      const m = new CppMap();
+      for(const [h, kv] of v.m) m.m.set(h, [kv[0], this.deepCopyValue(kv[1])]);
+      return m;
+    }
+    if(v && v.__cppset){
+      const st2 = new CppSet();
+      for(const h of v.s) st2.s.add(h);
+      return st2;
+    }
+    return v;
+  }
   constructContainer(name, args, ty){
     if(name === 'vector'){
       // vector<int> v(arr + l, arr + l + n) — 指针区间构造
@@ -557,7 +575,8 @@ class CppInterp {
           if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(targ.name)) fill = this.makeContainer(targ.name);
           else if(targ.name === 'string') fill = '';
         }
-        return new Array(n).fill(fill);
+        // C++ 语义: 每个元素独立拷贝 (Array.fill 会共享同一引用)
+        return Array.from({length: n}, () => this.deepCopyValue(fill));
       }
       return [];
     }
@@ -566,7 +585,15 @@ class CppInterp {
     if(name === 'pair') return new CppPair(args[0], args[1]);
     if(name === 'stack') return {__stack: true, a: args[0] && Array.isArray(args[0]) ? args[0].slice() : []};
     if(name === 'queue') return {__queue: true, a: []};
-    if(name === 'priority_queue') return {__pq: true, a: []};
+    if(name === 'priority_queue'){
+      // 第3个模板实参为比较器: std::greater<T> → 最小堆; 默认 less<T> → 最大堆
+      if(globalThis.__PQDBG) console.error('[pq] ty=' + JSON.stringify(ty && ty.args ? ty.args.map(a => a.t === 'targ' && a.type ? a.type.name : String(a.t)) : null));
+      const targs = ty && ty.args;
+      const typed = targs ? targs.filter(x => x && x.t === 'targ') : [];
+      const third = typed[2];
+      const cmpName = (third && third.type && third.type.name) || '';
+      return {__pq: true, a: [], __pqmin: /greater/.test(cmpName), __pqcmp: cmpName};
+    }
     if(name === 'deque') return [];
     return null;
   }
@@ -678,9 +705,12 @@ class CppInterp {
         // 指针参数: 指向容器对象时 arr[0] 即 *arr; 指向裸 C 数组时 arr[0] 即首元素
         if(xr && xr.__ref && this.toInt(await this.eval(e.i, env)) === 0){
           const derefed = xr.get();
-          if(derefed && (derefed.__cppmap || derefed.__cppset || (derefed.__cppobj && !derefed.__carray))) return derefed;
+          // 指向容器(vector/map/set/对象)的指针: p[0] 即 *p; 指向 C 数组(int* + new[])的指针: p[0] 即首元素
+          if(derefed && (Array.isArray(derefed) && !derefed.__carray || derefed.__cppmap || derefed.__cppset || (derefed.__cppobj && !derefed.__carray))) return derefed;
         }
-        const x = derefRef(xr);
+        let x = derefRef(xr);
+        let dd2 = 0;
+        while(x && x.__ref && x.__ptrflag && dd2++ < 4) x = derefRef(x); // 指针参数 ref 链产物
         const rawKey2 = await this.eval(e.i, env);
         const i = x && x.__cppmap ? rawKey2 : this.toInt(rawKey2);
         if(Array.isArray(x)){
@@ -703,7 +733,8 @@ class CppInterp {
           const ov = this.findMethod(x.clsName, 'operator[]');
           if(ov){ const m = this.pickOverload(ov, [i]); return this.invokeMethod(x, m, [i]); }
         }
-        throw new ThrowSig('该类型不支持下标');
+        { let inner2 = null; try { inner2 = x && x.__ref ? x.get() : null; } catch(e4) {}
+        throw new ThrowSig('该类型不支持下标 (实际类型: ' + (x === null ? 'null' : x === undefined ? 'undefined' : Array.isArray(x) ? 'array' : x.__cppbox ? 'boxed' : x.__ref ? 'ref' : x.__ptrarith ? 'ptrarith' : typeof x) + (x && x.constructor ? '/' + x.constructor.name : '') + ' inner=' + (inner2 === null ? 'null' : Array.isArray(inner2) ? 'array(' + inner2.length + ')' : typeof inner2 + (inner2 && typeof inner2 === 'object' ? ':' + Object.keys(inner2).slice(0, 6).join(',') + (inner2.__carray ? ' CARRAY' : '') : '')) + ')'); }
       }
       case 'member': {
         if(e.scope) return await this.memberScoped(e, env);
@@ -930,7 +961,9 @@ class CppInterp {
       throw new ThrowSig('无效的解引用赋值');
     }
     if(lhs.t === 'index'){
-      const x = derefRef(await this.eval(lhs.x, env));
+      let x = derefRef(await this.eval(lhs.x, env));
+        let dd3 = 0;
+        while(x && x.__ref && x.__ptrflag && dd3++ < 4) x = derefRef(x);
       const rawKey = await this.eval(lhs.i, env);
       const i = x && x.__cppmap ? rawKey : this.toInt(rawKey);
       if(Array.isArray(x)){
@@ -1176,7 +1209,10 @@ class CppInterp {
         }
       } finally { this.depth--; }
     }
-    if(f && f.__native) return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a));
+    if(f && f.__native){
+      try { return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a)); }
+      catch(e3){ if(e3 && e3.__throw && !e3.__nativename){ e3.__nativename = f.name; e3.stack = new Error().stack; } throw e3; }
+    }
     if(f && f.__classref){
       return await this.construct(f.__classref, args);
     }
@@ -1252,7 +1288,10 @@ class CppInterp {
         case 'call': {
           const f = this.evalSync(e.f, env);
           const args = e.args.map(a => this.evalSync(a, env));
-          if(f && f.__native) return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a));
+          if(f && f.__native){
+            try { return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a)); }
+            catch(e3){ if(e3 && e3.__throw && !e3.__nativename){ e3.__nativename = f.name; e3.stack = new Error().stack; } throw e3; }
+          }
           return null;
         }
         default: return null;
@@ -1298,9 +1337,9 @@ class CppInterp {
   async streamRead(cin, target, targetExpr, env){
     const tok = this.readToken();
     if(tok === null){
-      const e2 = new Error('cin 读取失败: 输入已结束');
-      e2.__throw = true;
-      throw e2;
+      // C++11 语义: 提取失败置 0 (cin 进入 fail 态), 不抛出
+      try { await this.assignTo(targetExpr, 0, env); } catch(e3) {}
+      return cin;
     }
     const cur = derefRef(await this.eval(targetExpr, env));
     let v = tok;
@@ -1415,8 +1454,23 @@ class CppInterp {
       }
     }
     if(a.__pq){
+      // pair/数值的字典序比较 (pair 先比 first 再比 second)
+      const cmpV = (x, y) => {
+        if(x && x.__pair && y && y.__pair){
+          const c = cmpV(x.first, y.first);
+          return c !== 0 ? c : cmpV(x.second, y.second);
+        }
+        const nx = typeof x === 'number' ? x : Number(x);
+        const ny = typeof y === 'number' ? y : Number(y);
+        return nx < ny ? -1 : nx > ny ? 1 : 0;
+      };
       switch(name){
-        case 'push': return N((x) => { a.a.push(x[0]); a.a.sort((p, q) => (p < q ? 1 : p > q ? -1 : 0)); return undefined; });
+        case 'push': {
+          const cmpFn = a.__pqmin
+            ? (p, q) => cmpV(p, q)                        // greater → 升序, top 为最小
+            : (p, q) => -cmpV(p, q);                      // less → 降序, top 为最大
+          return N((x) => { a.a.push(x[0]); a.a.sort(cmpFn); return undefined; });
+        }
         case 'pop': return N(() => a.a.shift());
         case 'top': return N(() => a.a[0]);
         case 'empty': return N(() => a.a.length === 0);

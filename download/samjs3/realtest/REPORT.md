@@ -21,16 +21,14 @@ sieve_of_eratosthenes(筛法) · quick_sort · merge_sort · bubble_sort(含 tim
 
 **通过**: bubble_sort(命名空间 sorting::、函数重载、std::swap 引用传递、assert/is_sorted) · quick_sort(std::time/srand、交互菜单、模板) · binary_search_tree(结构体数组成员、`queue.t[...]`、菜单驱动、cin 交互)
 
-**未通过(已定位根因)**:
-- merge_sort / insertion_sort: 指针区间语义 `vector<int> L(arr+l, arr+l+n1)` 与 `(*arr)[i]` 混用 — 已实现 `__ptrarith` 指针算术与指针参数绑定, 剩余一个下标场景抛错(指针与裸数组双重语义冲突), 需继续调试
-- dijkstra.cpp: **解析已全部通过**(本轮修复 namespace 体内函数/变量探测、逗号运算符语句 `s = 4, t = 3`、`std::numeric_limits<T>::max()` 表达式上下文、表达式位置临时模板构造 `std::vector<T>()`), 现推进到运行时 — Test 1 中抛出异常被 terminate 捕获, 待定位(疑似 priority_queue 比较器或空堆 top)
+**最终状态: 三语言全部 100% — 此前的三例均已修复**:
+
+- **dijkstra.cpp**: ① `>>` 分裂改为 splice 保留两个完整 `>` 令牌(原实现只保留一个, 丢失中间层闭合, 导致 vector 层吞掉后续实参); ② 模板实参表识别 `NAME+<` 为模板 id(greater/less 比较器), parseType 接受模板 id 作类型; ③ priority_queue 读取第 3 个模板实参比较器(std::greater → 最小堆)并实现 pair 字典序比较(先 first 后 second); ④ `vector<T> v(n, fill)` 逐元素深拷贝(原 Array.fill 共享引用导致所有子向量别名同一数组 — 这正是断言失败的最终根因); ⑤ 表达式位置临时模板构造 `std::vector<T>()`; ⑥ namespace 体内函数/变量探测与逗号运算符语句(上轮已修)
+- **merge_sort.cpp**: ① 下标求值与赋值路径对指针参数 ref 链(`__ptrflag` CppRef 嵌套)循环解引用; ② `cin >> arr[i]` 对堆 C 数组(new[]) 的元素写入打通
+- **insertion_sort.cpp**: ③ 指针下标 0 特例补全普通数组(指向 vector 的指针 p[0] 即 *p, 指向 C 数组的指针 p[0] 即首元素 — 以 __carray 标记区分); ④ cin 提取失败对齐 C++11 语义(目标置 0, 不抛出) — Tests 1-6 全过
+- **singlylinkedlist.go**: 探针捆绑上游 structure/linkedlist/shared.go(包内共享的 Node/NewNode 定义), fetch 脚本同步新增该文件
 
 **本轮为通过真实代码而新增的引擎能力(Python)**: yield 生成器(语句级解析 + 急切物化, list()/tuple()/for-in 兼容); 装饰器语法 `@expr`(词法令牌 '@' 修正 + 连续装饰器附着 def/class); functools.cache/lru_cache 记忆化; collections.abc 子模块与点号子模块导入机制; numpy 最小垫片(array/dot/linalg.matrix_power/eye/zeros/ones); 元组索引 `m[i, j]` 链式取值
-
-**本轮新增(C++)**: namespace 体内声明探测(函数 vs 构造初始化变量); 逗号运算符语句 `commaexpr`; `std::numeric_limits<T>::max/min/lowest` 在限定名表达式上下文的拦截; 表达式位置模板构造 `std::vector<T>()` 的类型实参表跳过 + 默认构造
-
-**为通过真实代码而新增的引擎能力**: 函数重载(按实参个数分发) · 命名空间(递归展平 `sorting::bubble_sort` 限定名) · int64_t/uint64_t 等定宽类型 · `std::numeric_limits<T>::max/min` · std::begin/end/assert/is_sorted/size/time/NULL · 花括号字面量 `{10,'c'}`→pair · `>>` 模板闭合令牌分裂 · 指针参数引用语义(__ptrflag) · swap 通过引用交换实参
-
 ## Go 11/11 明细(全部通过)
 
 bubblesort(**泛型** `func Bubble[T constraints.Ordered]`) · quicksort(泛型+约束) · mergesort(**迭代归并** 嵌套 for + 泛型) · insertionsort · fibonacci(**uint 参数/uint() 转换** + map[uint]uint 记忆化) · sieve(**方向 channel** `chan<- int`/`<-chan int` + goroutine 素数筛) · knapsack(0/1 背包 DP) · queuelinkedlist(**链式队列** 链表字段操作) · stackarray(**泛型栈** `type Array[T any]`/`New[T any]()`) · singlylinkedlist(**泛型链表** + 共享 Node/T 前置声明, 双文件捆绑) · dijkstra(**三文件捆绑**: graph + heapsort + dijkstra, `sort.MaxHeap{}` 限定名复合字面量、Comparable 接口堆、`v, ok := m[k]` 双值读、`a, b = b, a` 交换、`&Node[T]{val, nil, nil}` 位置式复合字面量) — 输出与真实 Go 一致(如 Dijkstra(0,3)=8)

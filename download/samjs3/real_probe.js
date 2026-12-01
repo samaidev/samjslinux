@@ -35,6 +35,7 @@ const CPP_STDIN = {
   'merge_sort.cpp': '6\n38 27 43 3 9 82\n',
   'quick_sort.cpp': '1\n2\n5\n9 3 1 7 5\n0\n',
   'insertion_sort.cpp': '',
+  'dijkstra.cpp': '4\n4\n1 2 1\n4 1 2\n2 3 2\n1 3 5\n1 3\n',
   'binary_search_tree.cpp': '1\n50\n1\n30\n1\n70\n3\n0\n',
 };
 
@@ -53,7 +54,7 @@ async function runGo(file){
   const cap = [];
   let src = fs.readFileSync(file, 'utf8');
   const base = path.basename(file, '.go');
-  // dijkstra.go 需要捆绑 graph.go + heapsort.go; singlylinkedlist.go 需要捆绑 llshared.go
+  // dijkstra.go 需要捆绑 graph.go + heapsort.go; singlylinkedlist.go 需捆绑上游 shared.go(包内共享 Node/NewNode)
   if(base === 'singlylinkedlist'){
     const d = DIR + '/go/';
     src = ['llshared.go', 'singlylinkedlist.go'].map(f => fs.readFileSync(d + f, 'utf8').replace(/^package \w+/m, '').replace(/^import [\s\S]*?\n\n/m, '').trim()).join('\n\n');

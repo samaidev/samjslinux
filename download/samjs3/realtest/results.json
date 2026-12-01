@@ -17,7 +17,7 @@
     {
       "file": "fibonacci.py",
       "ok": true,
-      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 999.9275 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 17.0330 s\nfib_matrix_np runtime: 999.9275 µs\n",
+      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.9998 ms\nfib_recursive_cached runtime: 0.0000 µs\nfib_recursive runtime: 17.2340 s\nfib_matrix_np runtime: 0.0000 µs\n",
       "error": "",
       "kind": ""
     },
@@ -102,22 +102,22 @@
     },
     {
       "file": "dijkstra.cpp",
-      "ok": false,
-      "out": "Initiatinig Predefined Tests...\nInitiating Test 1...\nterminate called after throwing an instance of nullptr\n",
+      "ok": true,
+      "out": "Initiatinig Predefined Tests...\nInitiating Test 1...\nTest 1 Passed...\nInitiating Test 2...\nTest 2 Passed...\nInitiating Test 3...\nTest 3 Passed...\nAll Test Passed...\n\nEnter the number of vertices : Enter the number of edges : Shortest Path Distance : 3\n",
       "error": "",
       "kind": ""
     },
     {
       "file": "insertion_sort.cpp",
-      "ok": false,
-      "out": "Test 1... passed\nTest 2... passed\nTest 3... passed\nTest 4... terminate called after throwing an instance of char const* (该类型不支持下标)\n",
+      "ok": true,
+      "out": "Test 1... passed\nTest 2... passed\nTest 3... passed\nTest 4... passed\nTest 5... passed\nTest 6... passed\nEnter the length of your array (0 to exit): ",
       "error": "",
       "kind": ""
     },
     {
       "file": "merge_sort.cpp",
-      "ok": false,
-      "out": "Enter the number of elements: Enter the unsorted elements: terminate called after throwing an instance of char const* (该类型不支持下标)\n",
+      "ok": true,
+      "out": "Enter the number of elements: Enter the unsorted elements: Sorted array: 3 9 27 38 43 82 \n",
       "error": "",
       "kind": ""
     },
