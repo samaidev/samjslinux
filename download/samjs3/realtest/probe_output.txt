@@ -1,0 +1,32 @@
+==== PY 12/12 ====
+ok   bubble_sort.py 
+ok   dijkstra.py 
+ok   fibonacci.py 
+ok   knuth_morris_pratt.py 
+ok   longest_common_subsequence.py 
+ok   merge_sort.py 
+ok   min_cost_string_conversion.py 
+ok   minimum_spanning_tree_kruskal.py 
+ok   prime_check.py 
+ok   quick_sort.py 
+ok   sieve_of_eratosthenes.py 
+ok   stack_with_doubly_linked_list.py 
+==== CPP 3/6 ====
+ok   binary_search_tree.cpp 
+ok   bubble_sort.cpp 
+FAIL dijkstra.cpp :: 语法错误: 意外的 ">"
+FAIL insertion_sort.cpp :: 
+FAIL merge_sort.cpp :: 
+ok   quick_sort.cpp 
+==== GO 0/11 ====
+FAIL bubblesort.go :: 语法错误: 需要 ) 但遇到 "["
+FAIL dijkstra.go :: 语法错误: 需要 ) 但遇到 "["
+FAIL fibonacci.go :: ./main.go:1:1: undefined: uint
+FAIL insertionsort.go :: 语法错误: 需要 ) 但遇到 "["
+FAIL knapsack.go :: # command-line-arguments
+FAIL mergesort.go :: 语法错误: 需要 ) 但遇到 "["
+FAIL queuelinkedlist.go :: 
+FAIL quicksort.go :: 语法错误: 需要 ) 但遇到 "["
+FAIL sieve.go :: 语法错误: 需要 NAME 但遇到 "<-"
+FAIL singlylinkedlist.go :: 语法错误: 需要 NAME 但遇到 "["
+FAIL stackarray.go :: 语法错误: 需要 ; 但遇到 "["

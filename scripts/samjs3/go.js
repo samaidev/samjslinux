@@ -8,6 +8,7 @@ class GLexErr { constructor(msg, line){ this.__glexerr = true; this.msg = msg; t
 class GPanic { constructor(v, msg){ this.__gpanic = true; this.v = v; this.msg = msg; } }
 function gerr(msg, line){ throw new GLexErr(msg, line || 0); }
 
+const GO_TYPE_NAMES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','error','any']);
 const GKW = new Set(['break','case','chan','const','continue','default','defer','else','fallthrough',
   'for','func','go','goto','if','import','interface','map','package','range','return','select',
   'struct','switch','type','var']);
@@ -205,10 +206,10 @@ function parseGo(src){
       const v = parseType();
       return {t: 'map', k, v};
     }
+    if(at('<-') && toks[p+1] && toks[p+1].t === 'chan'){ next(); } // <-chan int
     if(at('chan')){
       next();
-      let dir = 'both';
-      if(at('<-') && true){ /* <-chan 只读: chan<- 是只写 — 简化不做方向 */ }
+      if(at('<-')) next(); // chan<- int
       return {t: 'chan', el: parseType()};
     }
     if(at('func')){
@@ -226,9 +227,14 @@ function parseGo(src){
     if(at('struct')) return parseStructType();
     if(at('interface')) return parseInterfaceType();
     if(at('...')){ next(); return {t: 'variadic', el: parseType()}; }
-    // 命名类型(含限定名 pkg.T)
+    // 命名类型(含限定名 pkg.T) + 泛型实参 Box[T]
     let name = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); name += '.' + next().v; }
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return {t: 'named', name};
   }
 
@@ -259,6 +265,12 @@ function parseGo(src){
   function parseTypeName(){
     let s = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); s += '.' + next().v; }
+    // 泛型类型实参: Box[T] / Map[K, V] — 类型位置上类型名后跟 [ 必为泛型实参
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return s;
   }
   function parseInterfaceType(){
@@ -288,7 +300,7 @@ function parseGo(src){
     while(!at(')')){
       // 可能: name type / type / name ...T
       if(at('...')){ next(); const el = parseType(); params.push({name: prevNames && prevNames.length ? prevNames[prevNames.length-1] : null, type: {t:'variadic', el}, variadic: true}); prevNames = null; }
-      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...') && toks[p+1].t !== '.' && toks[p+1].t !== '(' && toks[p+1].t !== '['){
+      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...' || toks[p+1].t === '<-') && toks[p+1].t !== '.' && toks[p+1].t !== '('){
         const names = [next().v];
         while(at(',') && toks[p+1].t === 'NAME' && (isTypeStart(toks[p+2]) || toks[p+2].t === 'NAME')){ next(); names.push(next().v); }
         if(at(',') || at(')')){ // 仅名字(无类型) — 参数列表
@@ -349,6 +361,16 @@ function parseGo(src){
       recv = {name: rname, type: rtype};
     }
     const name = expect('NAME').v;
+    // 泛型类型参数: func Bubble[T constraints.Ordered](...)
+    if(at('[')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){
+        if(at('[')) d++;
+        else if(at(']')) d--;
+        next();
+      }
+    }
     const params = parseParams();
     const results = parseResults();
     let body = null;
@@ -396,6 +418,12 @@ function parseGo(src){
   }
   function parseTypeSpec(){
     const name = expect('NAME').v;
+    // 泛型类型参数: type Singly[T any] struct
+    if(at('[')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     let ty = parseType();
     // type MyInt int — 别名/定义
     return {name, type: ty};
@@ -578,8 +606,8 @@ function parseGo(src){
       const post = at('{') ? null : parseStmt();
       return {t: 'for', init, cond, post, body: parseBlock()};
     }
-    // for cond {}
-    return {t: 'for', init: null, cond: init, post: null, body: parseBlock()};
+    // for cond {} — 条件是语句包装 {t:'expr'}, 求值时需解包
+    return {t: 'for', init: null, cond: init && init.t === 'expr' ? init.e : init, post: null, body: parseBlock()};
   }
 
   function parseSwitch(){
@@ -740,6 +768,11 @@ function parseGo(src){
     let e = parseAtom();
     while(true){
       if(at('(')) e = parseCall(e);
+      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && (/^[A-Z]/.test(toks[p+1].v || '') || GO_TYPE_NAMES.has(toks[p+1].v)) && toks[p+2].t === ']'){
+        // 泛型实例化类型实参: NewStack[int](...) / NewStack[int]{...} — 跳过
+        next(); next(); next();
+        continue;
+      }
       else if(at('[')) e = parseIndex(e);
       else if(at('.')){
         next();
@@ -2030,8 +2063,14 @@ GoInterp.prototype.eval = async function(e, env){
   throw new GLexErr('未知表达式: ' + e.t, 0);
 };
 
+const GO_BUILTIN_TYPES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128']);
 GoInterp.prototype.evalCall = async function(e, env){
-  const f = await this.eval(e.f, env);
+  let f;
+  if(e.f && e.f.t === 'ident' && GO_BUILTIN_TYPES.has(e.f.name) && !env.cell(e.f.name)){
+    f = {t: 'named', name: e.f.name}; // 类型转换 uint(2)
+  } else {
+    f = await this.eval(e.f, env);
+  }
   const args = [];
   for(const a of e.args) args.push(await this.eval(a, env));
   return this.callValue(f, args, e.spread);
@@ -2064,6 +2103,9 @@ GoInterp.prototype.callValue = async function(f, args, spread){
     return this.convert(ty, v);
   }
   if(f && f.t === 'named') return this.convert(f, args[0]);
+  if(f && f.t === 'ident' && ['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128'].includes(f.name)){
+    return this.convert({t: 'named', name: f.name}, args[0]);
+  }
   if(typeof f === 'number' || typeof f === 'string') throw new GPanic(null, '该值不可调用');
   throw new GPanic(null, '调用了一个不可调用的值');
 };

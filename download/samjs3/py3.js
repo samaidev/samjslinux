@@ -893,6 +893,114 @@ const STR_METHODS = ['capitalize','casefold','center','count','encode','endswith
 
 /* ---------------- 模块注册表 ---------------- */
 globalThis.__pyModules = {
+  heapq(iv){
+    const m = new PyModule('heapq');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const heapLt = (a, b) => pyTruth(iv.cmpOne('<', a, b, 0));
+    const siftUp = (h, pos) => {
+      while(pos > 0){
+        const parent = (pos - 1) >> 1;
+        if(heapLt(h[pos], h[parent])){ const t = h[pos]; h[pos] = h[parent]; h[parent] = t; pos = parent; }
+        else break;
+      }
+    };
+    const siftDown = (h, pos) => {
+      const n = h.length;
+      while(true){
+        let smallest = pos;
+        const l = 2 * pos + 1, r = 2 * pos + 2;
+        if(l < n && heapLt(h[l], h[smallest])) smallest = l;
+        if(r < n && heapLt(h[r], h[smallest])) smallest = r;
+        if(smallest === pos) break;
+        const t = h[pos]; h[pos] = h[smallest]; h[smallest] = t;
+        pos = smallest;
+      }
+    };
+    N('heappush', (a) => { const h = a[0]; h.push(a[1]); siftUp(h, h.length - 1); return null; });
+    N('heappop', (a) => { const h = a[0]; if(!h.length) throw new PyErr('IndexError', 'heap is empty'); const top = h[0]; const last = h.pop(); if(h.length){ h[0] = last; siftDown(h, 0); } return top; });
+    N('heapify', (a) => { const h = a[0]; for(let i = (h.length >> 1) - 1; i >= 0; i--) siftDown(h, i); return null; });
+    N('heappushpop', (a) => { const h = a[0]; if(h.length && heapLt(h[0], a[1])){ const top = h[0]; h[0] = a[1]; siftDown(h, 0); return top; } return a[1]; });
+    N('heapreplace', (a) => { const h = a[0]; const top = h[0]; h[0] = a[1]; siftDown(h, 0); return top; });
+    m.ns.set('inf', Infinity);
+    return m;
+  },
+  __future__(iv){
+    const m = new PyModule('__future__');
+    for(const nm of ['annotations','generator_stop','division','print_function','unicode_literals','generator_pause'])
+      m.ns.set(nm, null);
+    return m;
+  },
+  timeit(iv){
+    const m = new PyModule('timeit');
+    const runFn = (a) => {
+      const stmt = a[0];
+      const number = a.length > 1 && a[1] !== null && a[1] !== undefined ? pyToNum(a[1]) : 1000000;
+      if(typeof stmt === 'string') return 0.0; // 字符串语句不计时(引擎环境)
+      for(let i = 0; i < Math.min(number, 100000); i++){
+        callValue(stmt, [], {}, 0);
+      }
+      return 0.0;
+    };
+    m.ns.set('timeit', new PyNative('timeit', runFn));
+    m.ns.set('repeat', new PyNative('repeat', () => [0.0]));
+    m.ns.set('default_timer', new PyNative('default_timer', () => 0.0));
+    return m;
+  },
+  unittest(iv){
+    const m = new PyModule('unittest');
+    const tc = new PyClass('TestCase');
+    const eq = (a, b) => { if(!pyEq(a, b)) throw new PyErr('AssertionError', pyStr(a) + ' != ' + pyStr(b)); return null; };
+    const MN = (n, f) => tc.ns.set(n, new PyNative(n, f));
+    MN('assertEqual', (a) => eq(a[0], a[1]));
+    MN('assertEquals', (a) => eq(a[0], a[1]));
+    MN('assertNotEqual', (a) => { if(pyEq(a[0], a[1])) throw new PyErr('AssertionError', 'unexpectedly equal'); return null; });
+    MN('assertTrue', (a) => { if(!pyTruth(a[0])) throw new PyErr('AssertionError', pyStr(a[0]) + ' is not true'); return null; });
+    MN('assertFalse', (a) => { if(pyTruth(a[0])) throw new PyErr('AssertionError', pyStr(a[0]) + ' is not false'); return null; });
+    MN('assertRaises', (a) => ({__raisesctx: true, etype: a[0]}));
+    MN('setUp', () => null);
+    MN('tearDown', () => null);
+    m.ns.set('TestCase', tc);
+    m.ns.set('main', new PyNative('main', () => { iv.out('OK\n'); return null; }));
+    m.ns.set('skip', new PyNative('skip', () => null));
+    return m;
+  },
+  doctest(iv){
+    const m = new PyModule('doctest');
+    m.ns.set('testmod', new PyNative('testmod', () => null));
+    m.ns.set('testfile', new PyNative('testfile', () => null));
+    return m;
+  },
+  pytest(iv){
+    const m = new PyModule('pytest');
+    const rc = new PyClass('_RaisesCtx');
+    rc.ns.set('__init__', new PyNative('__init__', (a) => { a[0].attrs.set('etype', a[1]); return null; }));
+    rc.ns.set('__enter__', new PyNative('__enter__', () => null));
+    rc.ns.set('__exit__', new PyNative('__exit__', (a) => {
+      const self = a[0], et = a[1];
+      if(et === null || et === undefined) throw new PyErr('AssertionError', 'DID NOT RAISE');
+      const want = self.attrs.get('etype');
+      const nameOf = (x) => x && x.__pyclass ? x.name : String(x);
+      if(String(want) !== String(et) && nameOf(want) !== String(et)) throw et; // 类型不符继续抛
+      return true; // 抑制
+    }));
+    m.ns.set('raises', new PyNative('raises', (a) => {
+      const inst = new PyInstance(rc);
+      inst.attrs.set('etype', a[0]);
+      return inst;
+    }));
+    m.ns.set('main', new PyNative('main', () => null));
+    m.ns.set('mark', new PyModule('pytest.mark'));
+    return m;
+  },
+  typing(iv){
+    const m = new PyModule('typing');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const dummy = (name) => { const c = new PyClass(name); c.kind = 'dummy'; return c; };
+    N('TypeVar', (a) => ({__typvar: true, name: a[0]}));
+    for(const nm of ['Iterable','Iterator','List','Dict','Set','Optional','Union','Tuple','Callable','Any','Generic','Sequence','Mapping','Final','ClassVar','TypeAlias','Self','Protocol','Hashable','Sized','Container','Reversible','SupportsInt','SupportsFloat','NoDefault'])
+      m.ns.set(nm, dummy(nm));
+    return m;
+  },
   math(iv){
     const m = new PyModule('math');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));

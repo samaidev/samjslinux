@@ -69,6 +69,7 @@ function lexCpp(src){
       }
       while(i < src.length && /[0-9]/.test(src[i])){ s += src[i]; i++; }
       if(src[i] === '.' && /[0-9]/.test(src[i+1] || '')){ isFloat = true; s += '.'; i++; while(i < src.length && /[0-9]/.test(src[i])){ s += src[i]; i++; } }
+      else if(src[i] === '.' && /[fF]/.test(src[i+1] || '')){ isFloat = true; i += 2; }
       if(/[eE]/.test(src[i] || '') && /[0-9+-]/.test(src[i+1] || '')){ isFloat = true; s += src[i]; i++; if(/[+-]/.test(src[i])){ s += src[i]; i++; } while(i < src.length && /[0-9]/.test(src[i])){ s += src[i]; i++; } }
       // 后缀
       while(i < src.length && /[uUlLfF]/.test(src[i])){ if(/[fF]/.test(src[i])) isFloat = true; i++; }
@@ -103,7 +104,7 @@ function lexCpp(src){
 }
 
 /* 类型名(用于声明识别) */
-const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque']);
+const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int']);
 
 function parseCpp(src, knownClasses){
   const toks = lexCpp(src);
@@ -122,9 +123,7 @@ function parseCpp(src, knownClasses){
     return JSON.stringify(t.v !== undefined ? String(t.v) : t.t);
   }
   const isTypeName = (tok) => (tok.t === 'NAME' && (BUILTIN_TYPES.has(tok.v) || classSet.has(tok.v))) ||
-    (tok.t === 'string' || tok.t === 'vector' || tok.t === 'map' || tok.t === 'set' || tok.t === 'pair' ||
-     tok.t === 'stack' || tok.t === 'queue' || tok.t === 'priority_queue' || tok.t === 'deque' ||
-     tok.t === 'auto' || tok.t === 'size_t');
+    BUILTIN_TYPES.has(tok.t);
 
   /* --- 类型解析 --- */
   function parseType(){
@@ -148,13 +147,14 @@ function parseCpp(src, knownClasses){
     } else cerr2('语法错误: 期望类型, 遇到 ' + tokDesc(t0), t0.line);
     // 模板实参 vector<int> / map<string,int>
     const targs = [];
+    let targsDepth = 0;
     if(at('<')){
       next();
       let depth = 1;
       while(true){
         if(at('<')){ depth++; next(); targs.push('<'); continue; }
-        if(at('>')){ depth--; if(depth === 0){ next(); break; } next(); targs.push('>'); continue; }
-        if(at('>>')){ depth -= 2; if(depth <= 0){ next(); break; } next(); targs.push('>'); targs.push('>'); continue; }
+        if(at('>')){ depth--; targsDepth = depth; if(depth === 0){ next(); break; } next(); targs.push('>'); continue; }
+        if(at('>>')){ toks[p] = {t: '>', line: peek().line}; continue; } // '>>' 分裂: 每层消一个 '>'
         if(at(',')){ next(); targs.push(','); continue; }
         // 实参: 类型或字面量
         if(isTypeName(peek()) || at('int') || at('double') || at('string')){ const ty = parseType(); targs.push({t: 'targ', type: ty}); }
@@ -164,6 +164,7 @@ function parseCpp(src, knownClasses){
         continue;
       }
     }
+    while(targsDepth < 0 && at('>')){ next(); targsDepth++; } // 多重闭合 >>>
     // 指针/引用
     while(at('*')){ next(); isPtr = true; }
     if(at('&')){ next(); isRef = true; }
@@ -220,7 +221,7 @@ function parseCpp(src, knownClasses){
     if(t.t === '++'){ next(); return {t: 'pre', op: '++', e: parseUnary()}; }
     if(t.t === '--'){ next(); return {t: 'pre', op: '--', e: parseUnary()}; }
     if(t.t === 'new') return parseNew();
-    if(t.t === 'delete'){ next(); let e = parseUnary(); return {t: 'delete', e}; }
+    if(t.t === 'delete'){ next(); if(at('[')){ next(); expect(']'); } let e = parseUnary(); return {t: 'delete', e}; }
     if(t.t === 'throw'){ next(); const e = at(';') || at(')') ? null : parseExpr(); return {t: 'throwexpr', e}; }
     if(t.t === 'sizeof'){
       next();
@@ -286,8 +287,40 @@ function parseCpp(src, knownClasses){
         e = {t: 'member', x: e, name, arrow};
         continue;
       }
+      if(at('::') && toks[p+1] && toks[p+1].t === 'NAME'){
+        next();
+        const name = expect('NAME').v;
+        if(e.t === 'ident'){
+          // 命名空间/类静态 → 限定名扁平化: sorting::bubble_sort
+          e = {t: 'ident', name: e.name + '::' + name};
+          continue;
+        }
+        e = {t: 'member', x: e, name, arrow: true, scope: true};
+        continue;
+      }
       if(at('++')){ next(); e = {t: 'post', op: '++', e}; continue; }
       if(at('--')){ next(); e = {t: 'post', op: '--', e}; continue; }
+      if(at('<') && (e.t === 'ident' || e.t === 'member')){
+        // 可能是模板实参 numeric_limits<int64_t>::max / make_pair<int, char>(...)
+        const save3 = p;
+        next();
+        let d3 = 1, ok3 = true;
+        while(d3 > 0 && !at('EOF')){
+          if(at('<')) d3++;
+          else if(at('>')) d3--;
+          else if(at('>>')) d3 -= 2;
+          if(d3 <= 0){ break; }
+          next();
+        }
+        if(at('EOF')){ ok3 = false; }
+        else {
+          next(); // 消耗 > 或 >>
+          if(at('::') || at('(') || at('{') || at('.')){
+            continue; // 确认是类型实参 — 已跳过
+          }
+        }
+        p = save3; // 是小于号 — 回退
+      }
       if(at('{') && (e.t === 'ident') && classSet.has(e.name) && !BUILTIN_TYPES.has(e.name)){
         // 自定义类 T{...} 复合初始化(仅自定义类型)
         e = parseBraceInit(e);
@@ -370,6 +403,14 @@ function parseCpp(src, knownClasses){
         }
         return {t: 'typeexpr', ty};
       }
+      case '{': {
+        // 花括号字面量: {10, 'c'} / {1, 2, 3} — 求值成 pair/数组
+        next();
+        const items = [];
+        while(!at('}')){ items.push(parseExpr()); if(at(',')){ next(); continue; } break; }
+        expect('}');
+        return {t: 'bracelit', items, line: t.line};
+      }
       case '(': {
         next();
         // lambda: [捕获](参数){body}
@@ -428,19 +469,26 @@ function parseCpp(src, knownClasses){
   function looksLikeDecl(){
     // 当前位置是否声明语句: 任何类型 token 开头
     const t = peek();
-    if(t.t === 'const' || t.t === 'static') return true;
-    if(isTypeName(t)) return true;
-    if(BUILTIN_TYPES.has(t.t)) return true; // int/double/float/bool/char/void/long/short/unsigned/auto/size_t/string/vector...
+    if(t.t === 'const' || t.t === 'static' || t.t === 'constexpr' || t.t === 'inline') return true;
+    if(t.t === 'NAME' && (BUILTIN_TYPES.has(t.v) || classSet.has(t.v))) return true;
+    if(BUILTIN_TYPES.has(t.t)){
+      // 类型关键字后须跟 变量名/</*/&/:: 才是声明; 否则可能是同名变量的表达式 (queue.t[...])
+      const n1 = toks[p+1];
+      if(n1 && (n1.t === 'NAME' || (n1.v && CKW.has(n1.t)) || n1.t === '<' || n1.t === '*' || n1.t === '&' || n1.t === '::')) return true;
+      return false;
+    }
     return false;
   }
   function parseDeclStmt(){
     let isStatic = false;
-    while(at('const')){ next(); }
-    if(at('static')){ next(); isStatic = true; while(at('const')) next(); }
+    while(at('const') || at('constexpr')){ next(); }
+    if(at('static')){ next(); isStatic = true; while(at('const') || at('constexpr')) next(); }
     const ty = parseType();
     const specs = [];
     while(true){
-      let name = expect('NAME').v;
+      const nameTok = peek();
+      if(nameTok.t !== 'NAME' && !(nameTok.v && CKW.has(nameTok.t))) cerr2('语法错误: 需要 NAME 但遇到 ' + tokDesc(nameTok), nameTok.line);
+      let name = next().v;
       while(at('::')){ next(); name += '::' + expect('NAME').v; }
       let init = null, isArray = false, arrSize = null;
       if(at('[')){ next(); arrSize = at(']') ? null : parseExpr(); expect(']'); isArray = true; }
@@ -611,11 +659,12 @@ function parseCpp(src, knownClasses){
         return {t: 'empty'};
       }
       case 'namespace': {
-        // namespace X { ... } — 递归解析内容
+        // namespace a::b { ... } — 返回节点, 由 parseProgram 递归展平
         next();
-        if(at('NAME')) next();
+        let nsName = at('NAME') ? next().v : '';
+        while(at('::')){ next(); nsName += '::' + expect('NAME').v; }
         const body = parseBlock();
-        return {t: 'block', body};
+        return {t: 'namespace', name: nsName, body};
       }
       case 'template': return parseTemplate();
       case 'class': case 'struct': return parseClass();
@@ -747,7 +796,7 @@ function parseCpp(src, knownClasses){
       else expect(';');
       return {kind: 'method', name: 'operator' + (op || ''), ret, params, body, isStatic, isVirtual, isPure};
     }
-    const name = expect('NAME').v;
+    const name = peek().t === 'NAME' || CKW.has(peek().t) ? next().v : expect('NAME').v;
     // 方法
     if(at('(')){
       const params = parseParams();
@@ -761,6 +810,8 @@ function parseCpp(src, knownClasses){
       return {kind: 'method', name, ret, params, body, isStatic, isVirtual, isPure};
     }
     // 字段
+    let isArray2 = false, arrSize2 = null;
+    if(at('[')){ next(); arrSize2 = at(']') ? null : parseExpr(); expect(']'); isArray2 = true; }
     let init = null;
     if(at('=')){
       next();
@@ -772,7 +823,7 @@ function parseCpp(src, knownClasses){
       expect('}');
       init = {t: 'braceinit', type: {t: 'ident', name: ret.name}, items};
     }
-    const specs = [{name, init}];
+    const specs = [{name, init, isArray: isArray2, arrSize: arrSize2}];
     while(at(',') && toks[p+1].t === 'NAME'){ next(); specs.push({name: expect('NAME').v, init: null}); }
     expect(';');
     return {kind: 'field', type: ret, specs, isStatic};
@@ -788,6 +839,7 @@ function parseCpp(src, knownClasses){
       break;
     }
     expect('>');
+    while(at('static') || at('inline') || at('constexpr')) next();
     // 模板函数或模板类
     if(at('class') || at('struct')){
       const cls = parseClass();
@@ -795,7 +847,7 @@ function parseCpp(src, knownClasses){
     }
     // 模板函数 — 消耗到函数体
     let ret = parseType();
-    const name = expect('NAME').v;
+    const name = peek().t === 'NAME' || CKW.has(peek().t) ? next().v : expect('NAME').v;
     const params = parseParams();
     let body = null;
     if(at('{')) body = parseBlock();
@@ -811,15 +863,20 @@ function parseCpp(src, knownClasses){
       if(at('typedef')){ parseStmt(); continue; }
       if(at('template')){ decls.push(parseTemplate()); continue; }
       if(at('class') || at('struct')){ decls.push(parseClass()); continue; }
-      if(at('namespace')){ const b = parseStmt(); if(b && b.body) decls.push(...b.body); continue; }
+      if(at('namespace')){
+        const d2 = parseStmt();
+        flattenNamespace(d2, '', decls);
+        continue;
+      }
       if(at('#')){ next(); continue; }
       // 函数或全局变量
       const save = p;
-      if(isTypeName(peek()) || at('const') || BUILTIN_TYPES.has(peek().t)){
+      if(isTypeName(peek()) || at('const') || at('constexpr') || at('static') || at('inline') || BUILTIN_TYPES.has(peek().t)){
+        while(at('constexpr') || at('inline') || at('static')) next();
         // 试探: T NAME ( → 函数; T NAME =/;/,/[ → 全局变量
         try {
           const probe = parseType();
-          if(at('NAME')){
+          if(at('NAME') || (peek().v && CKW.has(peek().t))){
             const nname = next().v;
             if(at('(')){
               p = save;
@@ -841,7 +898,23 @@ function parseCpp(src, knownClasses){
     }
     return {decls};
   }
+  function flattenNamespace(node, prefix, decls){
+    if(!node) return;
+    if(node.t === 'namespace'){
+      const full = prefix ? prefix + '::' + node.name : node.name;
+      for(const d3 of node.body || []) flattenNamespace(d3, full, decls);
+      return;
+    }
+    if(node.t === 'block'){
+      for(const d3 of node.body || []) flattenNamespace(d3, prefix, decls);
+      return;
+    }
+    if(prefix && node.t === 'func') node.name = prefix + '::' + node.name;
+    if(prefix && node.t === 'class') node.name = prefix + '::' + node.name;
+    decls.push(node);
+  }
   function parseFunc(){
+    while(at('constexpr') || at('inline') || at('static')) next();
     let isTemplate = null;
     if(at('template')){
       next();
@@ -854,7 +927,7 @@ function parseCpp(src, knownClasses){
     while(at('inline') || at('static') || at('constexpr')) next();
     while(at('const')) next();
     const ret = parseType();
-    const name = expect('NAME').v;
+    const name = peek().t === 'NAME' || CKW.has(peek().t) ? next().v : expect('NAME').v;
     const params = parseParams();
     let body = null;
     if(at('{')) body = parseBlock();

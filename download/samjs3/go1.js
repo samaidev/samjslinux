@@ -349,6 +349,16 @@ function parseGo(src){
       recv = {name: rname, type: rtype};
     }
     const name = expect('NAME').v;
+    // 泛型类型参数: func Bubble[T constraints.Ordered](...)
+    if(at('[')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){
+        if(at('[')) d++;
+        else if(at(']')) d--;
+        next();
+      }
+    }
     const params = parseParams();
     const results = parseResults();
     let body = null;
@@ -396,6 +406,12 @@ function parseGo(src){
   }
   function parseTypeSpec(){
     const name = expect('NAME').v;
+    // 泛型类型参数: type Singly[T any] struct
+    if(at('[')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     let ty = parseType();
     // type MyInt int — 别名/定义
     return {name, type: ty};
@@ -740,6 +756,11 @@ function parseGo(src){
     let e = parseAtom();
     while(true){
       if(at('(')) e = parseCall(e);
+      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && /^[A-Z]/.test(toks[p+1].v || '') && toks[p+2].t === ']'){
+        // 泛型实例化类型实参: NewStack[int](...) / NewStack[int]{...} — 跳过
+        next(); next(); next();
+        continue;
+      }
       else if(at('[')) e = parseIndex(e);
       else if(at('.')){
         next();

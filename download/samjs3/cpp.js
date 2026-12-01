@@ -69,6 +69,7 @@ function lexCpp(src){
       }
       while(i < src.length && /[0-9]/.test(src[i])){ s += src[i]; i++; }
       if(src[i] === '.' && /[0-9]/.test(src[i+1] || '')){ isFloat = true; s += '.'; i++; while(i < src.length && /[0-9]/.test(src[i])){ s += src[i]; i++; } }
+      else if(src[i] === '.' && /[fF]/.test(src[i+1] || '')){ isFloat = true; i += 2; }
       if(/[eE]/.test(src[i] || '') && /[0-9+-]/.test(src[i+1] || '')){ isFloat = true; s += src[i]; i++; if(/[+-]/.test(src[i])){ s += src[i]; i++; } while(i < src.length && /[0-9]/.test(src[i])){ s += src[i]; i++; } }
       // 后缀
       while(i < src.length && /[uUlLfF]/.test(src[i])){ if(/[fF]/.test(src[i])) isFloat = true; i++; }
@@ -103,7 +104,7 @@ function lexCpp(src){
 }
 
 /* 类型名(用于声明识别) */
-const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque']);
+const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int']);
 
 function parseCpp(src, knownClasses){
   const toks = lexCpp(src);
@@ -122,9 +123,7 @@ function parseCpp(src, knownClasses){
     return JSON.stringify(t.v !== undefined ? String(t.v) : t.t);
   }
   const isTypeName = (tok) => (tok.t === 'NAME' && (BUILTIN_TYPES.has(tok.v) || classSet.has(tok.v))) ||
-    (tok.t === 'string' || tok.t === 'vector' || tok.t === 'map' || tok.t === 'set' || tok.t === 'pair' ||
-     tok.t === 'stack' || tok.t === 'queue' || tok.t === 'priority_queue' || tok.t === 'deque' ||
-     tok.t === 'auto' || tok.t === 'size_t');
+    BUILTIN_TYPES.has(tok.t);
 
   /* --- 类型解析 --- */
   function parseType(){
@@ -148,13 +147,14 @@ function parseCpp(src, knownClasses){
     } else cerr2('语法错误: 期望类型, 遇到 ' + tokDesc(t0), t0.line);
     // 模板实参 vector<int> / map<string,int>
     const targs = [];
+    let targsDepth = 0;
     if(at('<')){
       next();
       let depth = 1;
       while(true){
         if(at('<')){ depth++; next(); targs.push('<'); continue; }
-        if(at('>')){ depth--; if(depth === 0){ next(); break; } next(); targs.push('>'); continue; }
-        if(at('>>')){ depth -= 2; if(depth <= 0){ next(); break; } next(); targs.push('>'); targs.push('>'); continue; }
+        if(at('>')){ depth--; targsDepth = depth; if(depth === 0){ next(); break; } next(); targs.push('>'); continue; }
+        if(at('>>')){ toks[p] = {t: '>', line: peek().line}; continue; } // '>>' 分裂: 每层消一个 '>'
         if(at(',')){ next(); targs.push(','); continue; }
         // 实参: 类型或字面量
         if(isTypeName(peek()) || at('int') || at('double') || at('string')){ const ty = parseType(); targs.push({t: 'targ', type: ty}); }
@@ -164,6 +164,7 @@ function parseCpp(src, knownClasses){
         continue;
       }
     }
+    while(targsDepth < 0 && at('>')){ next(); targsDepth++; } // 多重闭合 >>>
     // 指针/引用
     while(at('*')){ next(); isPtr = true; }
     if(at('&')){ next(); isRef = true; }
@@ -220,7 +221,7 @@ function parseCpp(src, knownClasses){
     if(t.t === '++'){ next(); return {t: 'pre', op: '++', e: parseUnary()}; }
     if(t.t === '--'){ next(); return {t: 'pre', op: '--', e: parseUnary()}; }
     if(t.t === 'new') return parseNew();
-    if(t.t === 'delete'){ next(); let e = parseUnary(); return {t: 'delete', e}; }
+    if(t.t === 'delete'){ next(); if(at('[')){ next(); expect(']'); } let e = parseUnary(); return {t: 'delete', e}; }
     if(t.t === 'throw'){ next(); const e = at(';') || at(')') ? null : parseExpr(); return {t: 'throwexpr', e}; }
     if(t.t === 'sizeof'){
       next();
@@ -286,8 +287,40 @@ function parseCpp(src, knownClasses){
         e = {t: 'member', x: e, name, arrow};
         continue;
       }
+      if(at('::') && toks[p+1] && toks[p+1].t === 'NAME'){
+        next();
+        const name = expect('NAME').v;
+        if(e.t === 'ident'){
+          // 命名空间/类静态 → 限定名扁平化: sorting::bubble_sort
+          e = {t: 'ident', name: e.name + '::' + name};
+          continue;
+        }
+        e = {t: 'member', x: e, name, arrow: true, scope: true};
+        continue;
+      }
       if(at('++')){ next(); e = {t: 'post', op: '++', e}; continue; }
       if(at('--')){ next(); e = {t: 'post', op: '--', e}; continue; }
+      if(at('<') && (e.t === 'ident' || e.t === 'member')){
+        // 可能是模板实参 numeric_limits<int64_t>::max / make_pair<int, char>(...)
+        const save3 = p;
+        next();
+        let d3 = 1, ok3 = true;
+        while(d3 > 0 && !at('EOF')){
+          if(at('<')) d3++;
+          else if(at('>')) d3--;
+          else if(at('>>')) d3 -= 2;
+          if(d3 <= 0){ break; }
+          next();
+        }
+        if(at('EOF')){ ok3 = false; }
+        else {
+          next(); // 消耗 > 或 >>
+          if(at('::') || at('(') || at('{') || at('.')){
+            continue; // 确认是类型实参 — 已跳过
+          }
+        }
+        p = save3; // 是小于号 — 回退
+      }
       if(at('{') && (e.t === 'ident') && classSet.has(e.name) && !BUILTIN_TYPES.has(e.name)){
         // 自定义类 T{...} 复合初始化(仅自定义类型)
         e = parseBraceInit(e);
@@ -370,6 +403,14 @@ function parseCpp(src, knownClasses){
         }
         return {t: 'typeexpr', ty};
       }
+      case '{': {
+        // 花括号字面量: {10, 'c'} / {1, 2, 3} — 求值成 pair/数组
+        next();
+        const items = [];
+        while(!at('}')){ items.push(parseExpr()); if(at(',')){ next(); continue; } break; }
+        expect('}');
+        return {t: 'bracelit', items, line: t.line};
+      }
       case '(': {
         next();
         // lambda: [捕获](参数){body}
@@ -428,19 +469,26 @@ function parseCpp(src, knownClasses){
   function looksLikeDecl(){
     // 当前位置是否声明语句: 任何类型 token 开头
     const t = peek();
-    if(t.t === 'const' || t.t === 'static') return true;
-    if(isTypeName(t)) return true;
-    if(BUILTIN_TYPES.has(t.t)) return true; // int/double/float/bool/char/void/long/short/unsigned/auto/size_t/string/vector...
+    if(t.t === 'const' || t.t === 'static' || t.t === 'constexpr' || t.t === 'inline') return true;
+    if(t.t === 'NAME' && (BUILTIN_TYPES.has(t.v) || classSet.has(t.v))) return true;
+    if(BUILTIN_TYPES.has(t.t)){
+      // 类型关键字后须跟 变量名/</*/&/:: 才是声明; 否则可能是同名变量的表达式 (queue.t[...])
+      const n1 = toks[p+1];
+      if(n1 && (n1.t === 'NAME' || (n1.v && CKW.has(n1.t)) || n1.t === '<' || n1.t === '*' || n1.t === '&' || n1.t === '::')) return true;
+      return false;
+    }
     return false;
   }
   function parseDeclStmt(){
     let isStatic = false;
-    while(at('const')){ next(); }
-    if(at('static')){ next(); isStatic = true; while(at('const')) next(); }
+    while(at('const') || at('constexpr')){ next(); }
+    if(at('static')){ next(); isStatic = true; while(at('const') || at('constexpr')) next(); }
     const ty = parseType();
     const specs = [];
     while(true){
-      let name = expect('NAME').v;
+      const nameTok = peek();
+      if(nameTok.t !== 'NAME' && !(nameTok.v && CKW.has(nameTok.t))) cerr2('语法错误: 需要 NAME 但遇到 ' + tokDesc(nameTok), nameTok.line);
+      let name = next().v;
       while(at('::')){ next(); name += '::' + expect('NAME').v; }
       let init = null, isArray = false, arrSize = null;
       if(at('[')){ next(); arrSize = at(']') ? null : parseExpr(); expect(']'); isArray = true; }
@@ -611,11 +659,12 @@ function parseCpp(src, knownClasses){
         return {t: 'empty'};
       }
       case 'namespace': {
-        // namespace X { ... } — 递归解析内容
+        // namespace a::b { ... } — 返回节点, 由 parseProgram 递归展平
         next();
-        if(at('NAME')) next();
+        let nsName = at('NAME') ? next().v : '';
+        while(at('::')){ next(); nsName += '::' + expect('NAME').v; }
         const body = parseBlock();
-        return {t: 'block', body};
+        return {t: 'namespace', name: nsName, body};
       }
       case 'template': return parseTemplate();
       case 'class': case 'struct': return parseClass();
@@ -747,7 +796,7 @@ function parseCpp(src, knownClasses){
       else expect(';');
       return {kind: 'method', name: 'operator' + (op || ''), ret, params, body, isStatic, isVirtual, isPure};
     }
-    const name = expect('NAME').v;
+    const name = peek().t === 'NAME' || CKW.has(peek().t) ? next().v : expect('NAME').v;
     // 方法
     if(at('(')){
       const params = parseParams();
@@ -761,6 +810,8 @@ function parseCpp(src, knownClasses){
       return {kind: 'method', name, ret, params, body, isStatic, isVirtual, isPure};
     }
     // 字段
+    let isArray2 = false, arrSize2 = null;
+    if(at('[')){ next(); arrSize2 = at(']') ? null : parseExpr(); expect(']'); isArray2 = true; }
     let init = null;
     if(at('=')){
       next();
@@ -772,7 +823,7 @@ function parseCpp(src, knownClasses){
       expect('}');
       init = {t: 'braceinit', type: {t: 'ident', name: ret.name}, items};
     }
-    const specs = [{name, init}];
+    const specs = [{name, init, isArray: isArray2, arrSize: arrSize2}];
     while(at(',') && toks[p+1].t === 'NAME'){ next(); specs.push({name: expect('NAME').v, init: null}); }
     expect(';');
     return {kind: 'field', type: ret, specs, isStatic};
@@ -788,6 +839,7 @@ function parseCpp(src, knownClasses){
       break;
     }
     expect('>');
+    while(at('static') || at('inline') || at('constexpr')) next();
     // 模板函数或模板类
     if(at('class') || at('struct')){
       const cls = parseClass();
@@ -795,7 +847,7 @@ function parseCpp(src, knownClasses){
     }
     // 模板函数 — 消耗到函数体
     let ret = parseType();
-    const name = expect('NAME').v;
+    const name = peek().t === 'NAME' || CKW.has(peek().t) ? next().v : expect('NAME').v;
     const params = parseParams();
     let body = null;
     if(at('{')) body = parseBlock();
@@ -811,15 +863,20 @@ function parseCpp(src, knownClasses){
       if(at('typedef')){ parseStmt(); continue; }
       if(at('template')){ decls.push(parseTemplate()); continue; }
       if(at('class') || at('struct')){ decls.push(parseClass()); continue; }
-      if(at('namespace')){ const b = parseStmt(); if(b && b.body) decls.push(...b.body); continue; }
+      if(at('namespace')){
+        const d2 = parseStmt();
+        flattenNamespace(d2, '', decls);
+        continue;
+      }
       if(at('#')){ next(); continue; }
       // 函数或全局变量
       const save = p;
-      if(isTypeName(peek()) || at('const') || BUILTIN_TYPES.has(peek().t)){
+      if(isTypeName(peek()) || at('const') || at('constexpr') || at('static') || at('inline') || BUILTIN_TYPES.has(peek().t)){
+        while(at('constexpr') || at('inline') || at('static')) next();
         // 试探: T NAME ( → 函数; T NAME =/;/,/[ → 全局变量
         try {
           const probe = parseType();
-          if(at('NAME')){
+          if(at('NAME') || (peek().v && CKW.has(peek().t))){
             const nname = next().v;
             if(at('(')){
               p = save;
@@ -841,7 +898,23 @@ function parseCpp(src, knownClasses){
     }
     return {decls};
   }
+  function flattenNamespace(node, prefix, decls){
+    if(!node) return;
+    if(node.t === 'namespace'){
+      const full = prefix ? prefix + '::' + node.name : node.name;
+      for(const d3 of node.body || []) flattenNamespace(d3, full, decls);
+      return;
+    }
+    if(node.t === 'block'){
+      for(const d3 of node.body || []) flattenNamespace(d3, prefix, decls);
+      return;
+    }
+    if(prefix && node.t === 'func') node.name = prefix + '::' + node.name;
+    if(prefix && node.t === 'class') node.name = prefix + '::' + node.name;
+    decls.push(node);
+  }
   function parseFunc(){
+    while(at('constexpr') || at('inline') || at('static')) next();
     let isTemplate = null;
     if(at('template')){
       next();
@@ -854,7 +927,7 @@ function parseCpp(src, knownClasses){
     while(at('inline') || at('static') || at('constexpr')) next();
     while(at('const')) next();
     const ret = parseType();
-    const name = expect('NAME').v;
+    const name = peek().t === 'NAME' || CKW.has(peek().t) ? next().v : expect('NAME').v;
     const params = parseParams();
     let body = null;
     if(at('{')) body = parseBlock();
@@ -961,8 +1034,15 @@ class CppInterp {
         if(d.t === 'class'){
           this.registerClass(d);
         } else if(d.t === 'func'){
-          if(d.template){ this.funcTemplates.set(d.name, d); this.globals.declare(d.name, new CppFunc({name: d.name, params: d.params, body: d.body, env: this.globals, iv: this, template: true})); }
-          else { const f = new CppFunc({name: d.name, params: d.params, body: d.body, env: this.globals, iv: this}); this.funcs.set(d.name, f); this.globals.declare(d.name, f); }
+          const mk = () => new CppFunc({name: d.name, params: d.params, body: d.body, env: this.globals, iv: this, template: !!d.template});
+          if(d.template) this.funcTemplates.set(d.name, d);
+          const prev = this.funcs.get(d.name);
+          let holder;
+          if(prev && prev.__overloads){ prev.list.push(mk()); holder = prev; }
+          else if(prev){ holder = {__overloads: true, list: [prev, mk()]}; }
+          else holder = {__overloads: true, list: [mk()]};
+          this.funcs.set(d.name, holder);
+          this.globals.declare(d.name, holder);
         } else if(d.t === 'globalvar'){
           await this.exec(d.decl, this.globals, true);
         }
@@ -972,7 +1052,8 @@ class CppInterp {
       try { await this.callFunc(main, []); }
       catch(e){
         if(e && e.__throw){
-          this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + '\n');
+          const vd = typeof e.v === 'string' ? ' (' + e.v + ')' : '';
+          this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + vd + '\n');
           return {ok: false, code: 134};
         }
         throw e;
@@ -993,7 +1074,8 @@ class CppInterp {
   }
   formatErr(e){
     if(e && e.__throw){
-      this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + '\n');
+      const valDesc = typeof e.v === 'string' && !e.v.__cppobj ? ' (' + e.v + ')' : '';
+      this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + valDesc + '\n');
       return {ok: false, code: 134};
     }
     if(e && e.__cnameerr) return {ok: false, code: 1, error: 'main.cpp: error: ' + e.message + '\n'};
@@ -1088,7 +1170,12 @@ class CppInterp {
       for(const m of ci.def.members){
         if(m.kind === 'field' && !m.isStatic){
           for(const sp of m.specs){
-            obj.f.set(sp.name, new Cell(sp.init ? this.evalFieldInit(sp.init, obj) : this.defaultOf(m.type)));
+            let fv;
+            if(sp.isArray){
+              const n2 = sp.arrSize ? this.toInt(this.evalSyncLike(sp.arrSize)) || 0 : 0;
+              fv = new Array(n2).fill(null);
+            } else fv = sp.init ? this.evalFieldInit(sp.init, obj) : this.defaultOf(m.type);
+            obj.f.set(sp.name, new Cell(fv));
           }
         }
       }
@@ -1195,12 +1282,20 @@ class CppInterp {
             }
           }
           let v;
-          if(sp.init){
+          if(sp.isArray && sp.init && sp.init.t === 'braceinit'){
+            // C 风格数组带初始化: int arr[5] = {1, 2, 3};
+            const arr2 = [];
+            for(const it of sp.init.items) arr2.push(await this.eval(it, env));
+            const n2 = sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : arr2.length;
+            while(arr2.length < n2) arr2.push(this.defaultOf(st.type));
+            v = arr2;
+          } else if(sp.init){
             if(sp.init.t === 'ctorinit') v = await this.evalCtorInit(sp.init.args, st.type, env);
-            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string'].includes(st.type.name) ? this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
+            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string'].includes(st.type.name) ? await this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
             else v = await this.eval(sp.init, env);
           } else if(sp.isArray){
-            v = new Array(sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : 0).fill(0);
+            v = new Array(sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
+            v.__carray = true;
           } else if(st.type && !st.type.ptr && !st.type.ref && this.findClass(st.type.name)){
             v = await this.construct(st.type.name, []);
           } else v = this.defaultOf(st.type);
@@ -1346,33 +1441,39 @@ class CppInterp {
   async execBlockSyncLike(body, env){ const be = new CppEnv(env); for(const s of body) await this.exec(s, be); }
   async evalCtorInit(args, type, env){
     const vals = [];
-    for(const a of args) vals.push(await this.eval(a, env));
-    return await this.construct(type ? type.name : null, vals);
+    for(const a of args){
+      if(a.t === 'bracelit'){
+        const arr = [];
+        for(const it of a.items) arr.push(await this.eval(it, env));
+        vals.push(arr);
+      } else vals.push(await this.eval(a, env));
+    }
+    return await this.construct(type ? type.name : null, vals, type);
   }
-  evalBraceContainer(type, items, env){
+  async evalBraceContainer(type, items, env){
     if(type.name === 'vector' || type.name === 'deque'){
       const arr = [];
-      for(const it of items) arr.push(this.evalSyncLike(it));
+      for(const it of items) arr.push(await this.eval(it, env));
       return arr;
     }
     if(type.name === 'map'){
       const m = new CppMap();
       for(const it of items){
-        const pair = this.evalSyncLike(it);
+        const pair = await this.eval(it, env);
         if(pair && pair.__pair) m.m.set(this.mapKey(pair.first), [pair.first, pair.second]);
       }
       return m;
     }
     if(type.name === 'set'){
       const s = new CppSet();
-      for(const it of items){ const v = this.evalSyncLike(it); s.m.set(this.mapKey(v), [v]); }
+      for(const it of items){ const v = await this.eval(it, env); s.m.set(this.mapKey(v), [v]); }
       return s;
     }
-    if(type.name === 'string') return this.evalSyncLike(items[0]);
+    if(type.name === 'string') return await this.eval(items[0], env);
     return null;
   }
-  async construct(clsName, args){
-    if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(clsName)) return this.constructContainer(clsName, args);
+  async construct(clsName, args, ty){
+    if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(clsName)) return this.constructContainer(clsName, args, ty);
     if(clsName === 'string') return args.length ? this.toStr(args[0]) : '';
     const info = this.findClass(clsName);
     if(info) return this.initInstance(clsName, args);
@@ -1386,13 +1487,22 @@ class CppInterp {
     if(ctor) await this.runCtor(obj, ctor, args, this.globals);
     return obj;
   }
-  constructContainer(name, args){
+  constructContainer(name, args, ty){
     if(name === 'vector'){
+      // vector<int> v(arr + l, arr + l + n) — 指针区间构造
+      if(args.length === 2 && args[0] && args[0].__ptrarith && args[1] && args[1].__ptrarith && args[0].__ptrarith === args[1].__ptrarith){
+        return args[0].__ptrarith.slice(args[0].off, args[1].off);
+      }
       // vector<int> v(n) / vector<int> v(n, x) / vector<int> v{...}
       if(args.length === 1 && Array.isArray(args[0])) return args[0].slice();
       if(args.length >= 1 && isNum(args[0])){
         const n = this.toInt(args[0]);
-        const fill = args.length > 1 ? args[1] : 0;
+        let fill = args.length > 1 ? args[1] : 0;
+        if(args.length === 1 && ty && ty.args && ty.args[0] && ty.args[0].type){
+          const targ = ty.args[0].type;
+          if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(targ.name)) fill = this.makeContainer(targ.name);
+          else if(targ.name === 'string') fill = '';
+        }
         return new Array(n).fill(fill);
       }
       return [];
@@ -1436,7 +1546,8 @@ class CppInterp {
       case 'nullptr': return null;
       case 'ident': {
         const c = env.cell(e.name);
-        if(c){ let v = c.v; if(v && v.__ref) v = v.get(); return v; }
+        if(c){ let v = c.v; if(v && v.__ref && !v.__ptrflag) v = v.get(); return v; }
+        if(typeof globalThis.__cppTraceName === 'function') globalThis.__cppTraceName(e.name);
         if(e.name.includes('::')){
           const parts = e.name.split('::');
           const cls = this.findClass(parts[0]);
@@ -1457,8 +1568,12 @@ class CppInterp {
       case 'bin': return this.evalBin(e, env);
       case 'un': {
         if(e.op === '&'){
-          // 取地址 → 引用
-          return this.evalAddressable(e.e, env);
+          // 取地址 → 引用; 非变量左值(如 &vec)求值后包 Cell
+          const addr = this.evalAddressable(e.e, env);
+          if(addr && addr.__ref) return addr;
+          const rv = await this.eval(e.e, env);
+          const rc = new Cell(rv);
+          return new CppRef(() => rc.v, (nv) => { rc.v = nv; });
         }
         if(e.op === '*'){
           const v = derefRef(await this.eval(e.e, env));
@@ -1497,7 +1612,13 @@ class CppInterp {
       case 'ternary': return this.truthy(await this.eval(e.c, env)) ? await this.eval(e.a, env) : await this.eval(e.b, env);
       case 'call': return this.evalCall(e, env);
       case 'index': {
-        const x = derefRef(await this.eval(e.x, env));
+        let xr = await this.eval(e.x, env);
+        // 指针参数: 指向容器对象时 arr[0] 即 *arr; 指向裸 C 数组时 arr[0] 即首元素
+        if(xr && xr.__ref && this.toInt(await this.eval(e.i, env)) === 0){
+          const derefed = xr.get();
+          if(derefed && (derefed.__cppmap || derefed.__cppset || (derefed.__cppobj && !derefed.__carray))) return derefed;
+        }
+        const x = derefRef(xr);
         const rawKey2 = await this.eval(e.i, env);
         const i = x && x.__cppmap ? rawKey2 : this.toInt(rawKey2);
         if(Array.isArray(x)){
@@ -1523,6 +1644,7 @@ class CppInterp {
         throw new ThrowSig('该类型不支持下标');
       }
       case 'member': {
+        if(e.scope) return await this.memberScoped(e, env);
         const raw = await this.eval(e.x, env);
         const obj = derefRef(raw);
         return this.memberValue(obj, e.name);
@@ -1544,7 +1666,9 @@ class CppInterp {
         const n = this.toInt(await this.eval(e.size, env));
         const tn = e.type && e.type.name;
         if(tn === 'char') return new Array(n).fill('\0').map(() => '\0');
-        return new Array(n).fill(this.defaultOf(e.type));
+        const raw2 = new Array(n).fill(this.defaultOf(e.type));
+        raw2.__carray = true;
+        return raw2;
       }
       case 'delete': {
         const p = await this.eval(e.e, env);
@@ -1563,11 +1687,24 @@ class CppInterp {
         return this.convertTo(v, e.type);
       }
       case 'convert': {
+        // T(x, ...) — 直接取实参求值, 不把 T 当变量
+        if(e.e && e.e.t === 'call'){
+          const vals3 = [];
+          for(const a of e.e.args) vals3.push(await this.eval(a, env));
+          return this.convertTo(vals3[0], e.type);
+        }
         const v = await this.eval(e.e, env);
         return this.convertTo(v, e.type);
       }
       case 'braceinit': {
         return this.evalBraceContainer(e.type ? {name: e.type.name} : {name: 'vector'}, e.items, env);
+      }
+      case 'bracelit': {
+        const vals2 = [];
+        for(const it of e.items) vals2.push(await this.eval(it, env));
+        if(vals2.length === 2) return new CppPair(vals2[0], vals2[1]);
+        if(vals2.length === 1) return vals2[0];
+        return vals2;
       }
       case 'typeexpr': return this.defaultOf(e.ty);
       case 'throwexpr': throw new ThrowSig(await this.eval(e.e, env));
@@ -1620,6 +1757,8 @@ class CppInterp {
         if(typeof bn === 'string' && bn.length === 1 && isNum(an)) return an + bn.charCodeAt(0);
         if(typeof an === 'string' && typeof bn === 'number') return an; // string + int 非法 — 宽容: 返回原串
         if(Array.isArray(an) && Array.isArray(bn)) return an.concat(bn);
+        if(Array.isArray(an) && isNum(bn)) return {__ptrarith: an, off: bn}; // 指针算术 arr + n
+        if(Array.isArray(bn) && isNum(an)) return {__ptrarith: bn, off: an};
         return an + bn;
       }
       case '-': return an - bn;
@@ -1711,17 +1850,7 @@ class CppInterp {
       const c = env.cell(e.name, true);
       return new CppRef(() => c.v, (nv) => { c.v = nv; });
     }
-    if(e.t === 'un' && e.op === '*'){
-      // *p — p 是引用/对象 → 引用到其内容
-      return {__promote: true, val: e.e};
-    }
-    if(e.t === 'member'){
-      return {__promote: true, val: e};
-    }
-    if(e.t === 'index'){
-      return {__promote: true, val: e};
-    }
-    throw new ThrowSig('无法取该表达式的地址');
+    return null; // 其它左值由调用方处理
   }
 
   async assignTo(lhs, val, env){
@@ -1775,6 +1904,20 @@ class CppInterp {
     throw new ThrowSig('无法赋值到该表达式');
   }
 
+  async memberScoped(e, env){
+    // e.x 是 numeric_limits<int64_t> 之类的 typeexpr/convert 链
+    const raw = e.x;
+    if(raw && (raw.t === 'typeexpr' || raw.t === 'convert' || raw.t === 'ident') && e.name && e.scope){
+      const base = raw.t === 'ident' ? raw.name : (raw.type && raw.type.name) || raw.name;
+      if(base === 'numeric_limits'){
+        const tn = raw.type && raw.type.name || 'int';
+        if(e.name === 'max' || e.name === 'lowest') return new CppNative('max', () => tn === 'int' ? 2147483647 : Number.MAX_SAFE_INTEGER);
+        if(e.name === 'min') return new CppNative('min', () => tn === 'int' ? -2147483648 : -Number.MAX_SAFE_INTEGER);
+      }
+    }
+    const obj = await this.eval(raw, env);
+    return this.memberValue(obj, e.name);
+  }
   memberValue(obj, name){
     if(obj && obj.__cppobj){
       if(obj.f.has(name)) return obj.f.get(name).v;
@@ -1808,6 +1951,7 @@ class CppInterp {
   }
 
   unwrapArg(a){
+    if(a && a.__ref) return a.get();
     return a && a.__argcell ? a.__val : a;
   }
   convertTo(v, ty){
@@ -1836,6 +1980,28 @@ class CppInterp {
         const c = env.cell(a.name);
         if(c){ const val = c.v && c.v.__ref ? c.v.get() : c.v; args.push({__argcell: c, __val: val}); continue; }
       }
+      if(a.t === 'index'){
+        // 下标左值 → 引用 (swap(v[i], v[j]) 等)
+        const x = derefRef(await this.eval(a.x, env));
+        const rawKey = await this.eval(a.i, env);
+        const i = x && x.__cppmap ? rawKey : this.toInt(rawKey);
+        if(Array.isArray(x)){ args.push(new CppRef(() => x[i], (nv) => { x[i] = nv; })); continue; }
+        if(typeof x === 'string'){ args.push(new CppRef(() => x[i], () => {})); continue; }
+        if(x && x.__cppmap){ args.push(new CppRef(() => { const h = this.mapKey(i); if(!x.m.has(h)) x.m.set(h, [i, this.defaultOf(this.mapValueType(x))]); return x.m.get(h)[1]; }, (nv) => { x.m.set(this.mapKey(i), [i, nv]); })); continue; }
+        args.push(await this.eval(a, env));
+        continue;
+      }
+      if(a.t === 'member'){
+        const obj = derefRef(await this.eval(a.x, env));
+        if(obj && obj.__cppobj && obj.f.has(a.name)){
+          const cell = obj.f.get(a.name);
+          args.push(new CppRef(() => cell.v, (nv) => { cell.v = nv; }));
+          continue;
+        }
+        const sv = await this.eval(a, env);
+        args.push(sv);
+        continue;
+      }
       args.push(await this.eval(a, env));
     }
     // getline(cin, s) — s 需要引用语义
@@ -1847,10 +2013,19 @@ class CppInterp {
     }
     return this.callValue(f, args);
   }
+  pickOverloadFns(holder, args){
+    if(holder && holder.__overloads){
+      const list = holder.list;
+      for(const f of list){ if((f.params || []).length === args.length) return f; }
+      return list[0];
+    }
+    return holder;
+  }
   async callFunc(f, args){
     if(this.depth > 800){ const e2 = new Error('stack overflow (递归过深)'); e2.__throw = true; throw e2; }
     this.depth++;
     try {
+      f = this.pickOverloadFns(f, args) || f;
       const env = new CppEnv(f.env);
       let ai = 0;
       for(const pp of f.params || []){
@@ -1863,6 +2038,14 @@ class CppInterp {
           else { const tmp = new Cell(this.unwrapArg(a)); v = new CppRef(() => tmp.v, (nv) => { tmp.v = nv; }); }
         } else if(ai < args.length && args[ai] && args[ai].__argcell){
           v = args[ai].__val;
+        }
+        if(pp.type && pp.type.ptr && !pp.type.ref){
+          // 指针参数: 保留引用语义 (arr[0] 即 *arr)
+          const a = ai < args.length ? args[ai] : null;
+          if(a && a.__ref) v = a;
+          else if(a && a.__argcell) v = new CppRef(() => a.__argcell.v, (nv) => { a.__argcell.v = nv; });
+          else { const tmp = new Cell(this.unwrapArg(a)); v = new CppRef(() => tmp.v, (nv) => { tmp.v = nv; }); }
+          v.__ptrflag = true;
         }
         env.declare(pp.name || 'arg' + ai, v);
         ai++;
@@ -1884,7 +2067,8 @@ class CppInterp {
       const m = f.method;
       return this.invokeMethod(f.__bound, m, args);
     }
-    if(f && f.__cppfunc){
+    if(f && (f.__cppfunc || f.__overloads)){
+      f = this.pickOverloadFns(f, args) || f;
       if(this.depth > 800){ const e2 = new Error('stack overflow (递归过深)'); e2.__throw = true; throw e2; }
       this.depth++;
       try {
@@ -1901,6 +2085,13 @@ class CppInterp {
           } else if(ai < args.length && args[ai] && args[ai].__argcell){
             v = args[ai].__val;
           }
+          if(pp.type && pp.type.ptr && !pp.type.ref){
+            const a = ai < args.length ? args[ai] : null;
+            if(a && a.__ref) v = a;
+            else if(a && a.__argcell) v = new CppRef(() => a.__argcell.v, (nv) => { a.__argcell.v = nv; });
+            else { const tmp = new Cell(this.unwrapArg(a)); v = new CppRef(() => tmp.v, (nv) => { tmp.v = nv; }); }
+            v.__ptrflag = true;
+          }
           env.declare(pp.name || 'arg' + ai, v);
           ai++;
         }
@@ -1915,7 +2106,7 @@ class CppInterp {
         }
       } finally { this.depth--; }
     }
-    if(f && f.__native) return f.fn(args.map(a => this.unwrapArg(a)));
+    if(f && f.__native) return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a));
     if(f && f.__classref){
       return await this.construct(f.__classref, args);
     }
@@ -1991,7 +2182,7 @@ class CppInterp {
         case 'call': {
           const f = this.evalSync(e.f, env);
           const args = e.args.map(a => this.evalSync(a, env));
-          if(f && f.__native) return f.fn(args.map(a => this.unwrapArg(a)));
+          if(f && f.__native) return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a));
           return null;
         }
         default: return null;
@@ -2364,6 +2555,51 @@ CppInterp.prototype.installStd = function(){
     e2.__exit = iv.toInt(a[0]);
     throw e2;
   }));
+  G('begin', N('begin', (a) => {
+    const x = iv.refGet(a[0]);
+    if(Array.isArray(x)) return new CppIter(x, 0, 'vec');
+    if(x && x.__cppmap) return new CppIter(x, 0, 'map');
+    if(x && x.__cppset) return new CppIter(x, 0, 'set');
+    if(typeof x === 'string') return new CppIter(x, 0, 'str');
+    return null;
+  }));
+  G('end', N('end', (a) => {
+    const x = iv.refGet(a[0]);
+    if(Array.isArray(x)) return new CppIter(x, x.length, 'vec');
+    if(x && x.__cppmap) return new CppIter(x, x.m.size, 'map');
+    if(x && x.__cppset) return new CppIter(x, x.m.size, 'set');
+    if(typeof x === 'string') return new CppIter(x, x.length, 'str');
+    return null;
+  }));
+  G('assert', N('assert', (a) => {
+    if(!iv.truthy(a[0])){
+      const e2 = new Error(a[1] ? iv.toStr(a[1]) : 'assertion failed');
+      e2.__throw = true;
+      throw e2;
+    }
+    return undefined;
+  }));
+  G('is_sorted', N('is_sorted', (a) => {
+    const v = containerOf(a[0]);
+    if(!Array.isArray(v)) return true;
+    for(let i = 1; i < v.length; i++){
+      const x = iv.refGet(v[i - 1]), y = iv.refGet(v[i]);
+      if(isNum(x) && isNum(y)){ if(x > y) return false; }
+      else if(typeof x === 'string' && typeof y === 'string'){ if(x > y) return false; }
+    }
+    return true;
+  }));
+  G('size', N('size', (a) => {
+    const x = iv.refGet(a[0]);
+    if(Array.isArray(x)) return x.length;
+    if(x && x.__cppmap) return x.m.size;
+    if(x && x.__cppset) return x.m.size;
+    if(typeof x === 'string') return x.length;
+    return 0;
+  }));
+  G('time', N('time', () => Math.floor(Date.now() / 1000)));
+  G('NULL', null);
+  G('EOF', -1);
   G('RAND_MAX', 32767);
   G('INT_MAX', 2147483647);
   G('INT_MIN', -2147483648);

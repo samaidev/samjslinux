@@ -341,6 +341,7 @@ class Interp {
       this.modEnv = new Env(null);
       this.builtinsEnv = new Env(null);
       globalThis.__pyInstallBuiltins(this, this.builtinsEnv);
+      this.builtinsEnv.setLocal('__name__', '__main__');
       this.modEnv.parent = this.builtinsEnv; // 内建名解析
       if(this.session) this.session.env = this.modEnv;
     }
@@ -375,7 +376,7 @@ class Interp {
       lines += tn + ': ' + (e.msg || '') + '\n';
       return {ok: false, code: 1, error: lines, written: this.fsTouched};
     }
-    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + '\n', written: this.fsTouched};
+    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + (e && e.stack ? ' @' + e.stack.split('\n').slice(1, 4).map(x => x.trim().slice(0, 60)).join(' | ') : '') + '\n', written: this.fsTouched};
   }
 
   /* --- 语句执行 --- */
@@ -481,13 +482,24 @@ class Interp {
           const item = st.items[idx];
           const obj = this.eval(item.e, env);
           let val = obj;
+          const bindM = (x) => (x instanceof PyFunc || x instanceof PyNative) && !(x.__staticmethod) ? new PyBound(obj, x) : x;
           const em = this.tryAttr(obj, '__enter__');
-          if(em) val = callValue(em instanceof PyFunc ? new PyBound(obj, em) : em, [], {}, 0);
+          if(em) val = callValue(bindM(em), [], {}, 0);
           if(item.name) env.setGlobalAware(item.name, val, this.modEnv);
-          try { runWith(idx + 1); }
-          finally {
-            const xm = this.tryAttr(obj, '__exit__');
-            if(xm) callValue(xm instanceof PyFunc ? new PyBound(obj, xm) : xm, [null, null, null], {}, 0);
+          try {
+            runWith(idx + 1);
+            const xm0 = this.tryAttr(obj, '__exit__');
+            if(xm0) callValue(bindM(xm0), [null, null, null], {}, 0);
+          }
+          catch(e2){
+            // 上下文管理器可吞异常: __exit__(类型, 值, None) 返回真则抑制
+            const xm1 = this.tryAttr(obj, '__exit__');
+            if(xm1){
+              const et = e2 && e2.__pyerr ? e2.type : null;
+              const sup = pyTruth(callValue(bindM(xm1), [et, e2, null], {}, 0));
+              if(sup) return;
+            }
+            throw e2;
           }
         };
         runWith(0);
@@ -627,7 +639,21 @@ class Interp {
       case 'const': return e.v;
       case 'name': return env.get(e.v);
       case 'fstr': return this.evalFStr(e, env);
-      case 'list': return e.a.map(x => this.eval(x, env));
+      case 'list': {
+        const out2 = [];
+        for(const x of e.a){
+          if(x && x.spread){
+            const it = this.iterOf(this.eval(x.e, env), 0);
+            while(true){ try { out2.push(it.next()); } catch(e3){ break; } }
+          } else out2.push(this.eval(x, env));
+        }
+        return out2;
+      }
+      case 'namedexpr': {
+        const v2 = this.eval(e.e, env);
+        env.setLocal(e.name, v2);
+        return v2;
+      }
       case 'tup': return new Tup(e.a.map(x => this.eval(x, env)));
       case 'dict': {
         const d = new PyDict();

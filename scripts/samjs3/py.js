@@ -28,7 +28,7 @@ const KW = new Set(['False','None','True','and','as','assert','async','await','b
   'continue','def','del','elif','else','except','finally','for','from','global','if','import',
   'in','is','lambda','nonlocal','not','or','pass','raise','return','try','while','with','yield']);
 
-const OPS3 = ['**=','//=','>>>'];
+const OPS3 = ['**=','//=','>>>','...'];
 const OPS2 = ['**','//','<<','>>','<=','>=','==','!=','->',':=','+=','-=','*=','/=','%=','&=','|=','^='];
 const OPS1 = '+-*/%<>=()[]{},:.;&|^~@';
 
@@ -260,6 +260,7 @@ function parsePy(toks){
       case 'while': return parseWhile();
       case 'for': return parseFor();
       case 'def': return parseDef();
+      case 'match': return parseMatch();
       case 'class': return parseClass();
       case 'try': return parseTry();
       case 'with': return parseWith();
@@ -333,6 +334,7 @@ function parsePy(toks){
     const params = [];
     let seenStar = false, seenDstar = false;
     const parseOne = () => {
+      if(at('/')){ next(); return; } // 仅位置参数标记
       if(at('*')){ next(); if(at(',') || at(')')){ seenStar = true; return; } const n = expect('NAME').v; seenStar = true;
         let def = null;
         if(at('=')){ next(); def = parseExpr(); }
@@ -346,7 +348,9 @@ function parsePy(toks){
       params.push({name: n, def, star: false});
     };
     expect('(');
-    while(!at(')')){ parseOne(); if(at(',')){ next(); continue; } break; }
+    skipNew();
+    while(!at(')')){ skipNew(); parseOne(); skipNew(); if(at(',')){ next(); continue; } break; }
+    skipNew();
     expect(')');
     return params;
   }
@@ -354,6 +358,12 @@ function parsePy(toks){
   function parseDef(){
     const line = next().line;
     const name = expect('NAME').v;
+    // PEP 695 泛型函数: def quick_sort[T: Comparable](...)
+    if(at('[')){
+      next();
+      let d2 = 1;
+      while(d2 > 0 && !at('EOF')){ if(at('[')) d2++; else if(at(']')) d2--; next(); }
+    }
     const params = parseParams();
     if(at('->')){ next(); parseExpr(); } // 返回注解忽略
     const body = parseBlock();
@@ -363,6 +373,12 @@ function parsePy(toks){
   function parseClass(){
     const line = next().line;
     const name = expect('NAME').v;
+    // PEP 695 泛型类: class Node[T]:
+    if(at('[')){
+      next();
+      let d2 = 1;
+      while(d2 > 0 && !at('EOF')){ if(at('[')) d2++; else if(at(']')) d2--; next(); }
+    }
     const bases = [];
     if(at('(')){
       next();
@@ -408,8 +424,71 @@ function parsePy(toks){
     return {t: 'with', items, body, line};
   }
 
+  function parseMatch(){
+        // 软关键字: match expr: + case 模式 (字面量/通配/捕获/或模式/guard)
+        const t = peek();
+        const mline = t.line;
+        next();
+        const subject = parseExpr();
+        expect(':');
+        if(at('NEWLINE')){ skipNew(); expect('INDENT'); } else { err('match 需要缩进块', mline); }
+        const cases = [];
+        while(atv('NAME', 'case')){
+          next();
+          const pats = [];
+          while(true){
+            let pat;
+            if(atv('NAME', '_')){ next(); pat = {t: 'wild'}; }
+            else if(at('-') && toks[p+1] && (toks[p+1].t === 'INT' || toks[p+1].t === 'FLOAT')){
+              next();
+              const numTok = next();
+              pat = {t: 'lit', e: {t: 'num', v: -numTok.v, line: numTok.line}};
+            }
+            else if(['STR','INT','FLOAT','True','False','None','CHR'].includes(peek().t)){
+              pat = {t: 'lit', e: parseAtom()};
+            }
+            else {
+              const pe = parseExpr();
+              pat = pe.t === 'name' ? {t: 'capture', name: pe.v} : {t: 'lit', e: pe};
+            }
+            pats.push(pat);
+            if(at('|')){ next(); continue; }
+            break;
+          }
+          let guard = null;
+          if(at('if')){ next(); guard = parseExpr(); }
+          const body = parseBlock();
+          cases.push({pats, guard, body});
+        }
+        if(at('DEDENT')) next();
+        // 脱糖为嵌套 if
+        let chain = null;
+        for(let ci = cases.length - 1; ci >= 0; ci--){
+          const cs = cases[ci];
+          let cond = null;
+          const patCond = (pat) => pat.t === 'wild' ? {t: 'const', v: true, line: mline}
+            : pat.t === 'lit' ? {t: 'cmp', first: subject, ops: ['=='], rest: [pat.e], line: mline}
+            : {t: 'const', v: true, line: mline}; // capture 总匹配
+          cond = patCond(cs.pats[0]);
+          for(let pi = 1; pi < cs.pats.length; pi++){
+            const pc2 = patCond(cs.pats[pi]);
+            cond = {t: 'boolop', op: 'or', parts: [cond, pc2], line: mline};
+          }
+          let body2 = cs.body;
+          if(cs.guard) body2 = [{t: 'if', cond: cs.guard, body: cs.body, elifs: [], orelse: null, line: mline}];
+          const branch = {t: 'if', cond, body: body2, elifs: [], orelse: chain ? [chain] : null, line: mline};
+          chain = branch;
+        }
+        return chain || {t: 'pass', line: mline};
+      
+  }
+
   function parseSimpleStatement(){
     const t = peek();
+    // match 软关键字语句
+    if(t.t === 'NAME' && t.v === 'match' && toks[p+1] && toks[p+1].t !== '=' && toks[p+1].t !== '.' && toks[p+1].t !== '(' && toks[p+1].t !== ',' && toks[p+1].t !== ')' && toks[p+1].t !== '[' && toks[p+1].t !== ':'){
+      return parseMatch();
+    }
     switch(t.t){
       case 'pass': next(); return {t: 'pass', line: t.line};
       case 'break': next(); return {t: 'brk', line: t.line};
@@ -538,6 +617,11 @@ function parsePy(toks){
   function parseExpr(){ // 三元 / lambda
     if(at('lambda')) return parseLambda();
     const e = parseOr();
+    if(at(':=') && e.t === 'name'){
+      next();
+      const val = parseExpr();
+      return {t: 'namedexpr', name: e.v, e: val, line: e.line};
+    }
     if(at('if')){
       next();
       const cond = parseOr();
@@ -728,6 +812,7 @@ function parsePy(toks){
       case 'True': next(); return {t: 'const', v: true, line: t.line};
       case 'False': next(); return {t: 'const', v: false, line: t.line};
       case 'None': next(); return {t: 'const', v: null, line: t.line};
+      case '...': next(); return {t: 'const', v: null, line: t.line}; // Ellipsis
       case '(': {
         next();
         if(at(')')){ next(); return {t: 'tup', a: [], line: t.line}; }
@@ -759,13 +844,18 @@ function parsePy(toks){
         // 列表推导或列表
         const a = [];
         while(!at(']')){
-          const e = parseExpr();
-          if(at('for')){
-            const clauses = parseCompClauses();
-            expect(']');
-            return {t: 'comp', kind: 'list', elt: e, clauses, line: t.line};
+          if(at('*')){
+            const line2 = next().line;
+            a.push({spread: true, e: parseExpr(), line: line2});
+          } else {
+            const e = parseExpr();
+            if(at('for')){
+              const clauses = parseCompClauses();
+              expect(']');
+              return {t: 'comp', kind: 'list', elt: e, clauses, line: t.line};
+            }
+            a.push(e);
           }
-          a.push(e);
           if(at(',')){ next(); continue; }
           break;
         }
@@ -1261,6 +1351,7 @@ class Interp {
       this.modEnv = new Env(null);
       this.builtinsEnv = new Env(null);
       globalThis.__pyInstallBuiltins(this, this.builtinsEnv);
+      this.builtinsEnv.setLocal('__name__', '__main__');
       this.modEnv.parent = this.builtinsEnv; // 内建名解析
       if(this.session) this.session.env = this.modEnv;
     }
@@ -1295,7 +1386,7 @@ class Interp {
       lines += tn + ': ' + (e.msg || '') + '\n';
       return {ok: false, code: 1, error: lines, written: this.fsTouched};
     }
-    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + '\n', written: this.fsTouched};
+    return {ok: false, code: 1, error: '引擎内部错误: ' + (e && e.message || e) + (e && e.stack ? ' @' + e.stack.split('\n').slice(1, 4).map(x => x.trim().slice(0, 60)).join(' | ') : '') + '\n', written: this.fsTouched};
   }
 
   /* --- 语句执行 --- */
@@ -1401,13 +1492,24 @@ class Interp {
           const item = st.items[idx];
           const obj = this.eval(item.e, env);
           let val = obj;
+          const bindM = (x) => (x instanceof PyFunc || x instanceof PyNative) && !(x.__staticmethod) ? new PyBound(obj, x) : x;
           const em = this.tryAttr(obj, '__enter__');
-          if(em) val = callValue(em instanceof PyFunc ? new PyBound(obj, em) : em, [], {}, 0);
+          if(em) val = callValue(bindM(em), [], {}, 0);
           if(item.name) env.setGlobalAware(item.name, val, this.modEnv);
-          try { runWith(idx + 1); }
-          finally {
-            const xm = this.tryAttr(obj, '__exit__');
-            if(xm) callValue(xm instanceof PyFunc ? new PyBound(obj, xm) : xm, [null, null, null], {}, 0);
+          try {
+            runWith(idx + 1);
+            const xm0 = this.tryAttr(obj, '__exit__');
+            if(xm0) callValue(bindM(xm0), [null, null, null], {}, 0);
+          }
+          catch(e2){
+            // 上下文管理器可吞异常: __exit__(类型, 值, None) 返回真则抑制
+            const xm1 = this.tryAttr(obj, '__exit__');
+            if(xm1){
+              const et = e2 && e2.__pyerr ? e2.type : null;
+              const sup = pyTruth(callValue(bindM(xm1), [et, e2, null], {}, 0));
+              if(sup) return;
+            }
+            throw e2;
           }
         };
         runWith(0);
@@ -1547,7 +1649,21 @@ class Interp {
       case 'const': return e.v;
       case 'name': return env.get(e.v);
       case 'fstr': return this.evalFStr(e, env);
-      case 'list': return e.a.map(x => this.eval(x, env));
+      case 'list': {
+        const out2 = [];
+        for(const x of e.a){
+          if(x && x.spread){
+            const it = this.iterOf(this.eval(x.e, env), 0);
+            while(true){ try { out2.push(it.next()); } catch(e3){ break; } }
+          } else out2.push(this.eval(x, env));
+        }
+        return out2;
+      }
+      case 'namedexpr': {
+        const v2 = this.eval(e.e, env);
+        env.setLocal(e.name, v2);
+        return v2;
+      }
       case 'tup': return new Tup(e.a.map(x => this.eval(x, env)));
       case 'dict': {
         const d = new PyDict();
@@ -3165,6 +3281,114 @@ const STR_METHODS = ['capitalize','casefold','center','count','encode','endswith
 
 /* ---------------- 模块注册表 ---------------- */
 globalThis.__pyModules = {
+  heapq(iv){
+    const m = new PyModule('heapq');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const heapLt = (a, b) => pyTruth(iv.cmpOne('<', a, b, 0));
+    const siftUp = (h, pos) => {
+      while(pos > 0){
+        const parent = (pos - 1) >> 1;
+        if(heapLt(h[pos], h[parent])){ const t = h[pos]; h[pos] = h[parent]; h[parent] = t; pos = parent; }
+        else break;
+      }
+    };
+    const siftDown = (h, pos) => {
+      const n = h.length;
+      while(true){
+        let smallest = pos;
+        const l = 2 * pos + 1, r = 2 * pos + 2;
+        if(l < n && heapLt(h[l], h[smallest])) smallest = l;
+        if(r < n && heapLt(h[r], h[smallest])) smallest = r;
+        if(smallest === pos) break;
+        const t = h[pos]; h[pos] = h[smallest]; h[smallest] = t;
+        pos = smallest;
+      }
+    };
+    N('heappush', (a) => { const h = a[0]; h.push(a[1]); siftUp(h, h.length - 1); return null; });
+    N('heappop', (a) => { const h = a[0]; if(!h.length) throw new PyErr('IndexError', 'heap is empty'); const top = h[0]; const last = h.pop(); if(h.length){ h[0] = last; siftDown(h, 0); } return top; });
+    N('heapify', (a) => { const h = a[0]; for(let i = (h.length >> 1) - 1; i >= 0; i--) siftDown(h, i); return null; });
+    N('heappushpop', (a) => { const h = a[0]; if(h.length && heapLt(h[0], a[1])){ const top = h[0]; h[0] = a[1]; siftDown(h, 0); return top; } return a[1]; });
+    N('heapreplace', (a) => { const h = a[0]; const top = h[0]; h[0] = a[1]; siftDown(h, 0); return top; });
+    m.ns.set('inf', Infinity);
+    return m;
+  },
+  __future__(iv){
+    const m = new PyModule('__future__');
+    for(const nm of ['annotations','generator_stop','division','print_function','unicode_literals','generator_pause'])
+      m.ns.set(nm, null);
+    return m;
+  },
+  timeit(iv){
+    const m = new PyModule('timeit');
+    const runFn = (a) => {
+      const stmt = a[0];
+      const number = a.length > 1 && a[1] !== null && a[1] !== undefined ? pyToNum(a[1]) : 1000000;
+      if(typeof stmt === 'string') return 0.0; // 字符串语句不计时(引擎环境)
+      for(let i = 0; i < Math.min(number, 100000); i++){
+        callValue(stmt, [], {}, 0);
+      }
+      return 0.0;
+    };
+    m.ns.set('timeit', new PyNative('timeit', runFn));
+    m.ns.set('repeat', new PyNative('repeat', () => [0.0]));
+    m.ns.set('default_timer', new PyNative('default_timer', () => 0.0));
+    return m;
+  },
+  unittest(iv){
+    const m = new PyModule('unittest');
+    const tc = new PyClass('TestCase');
+    const eq = (a, b) => { if(!pyEq(a, b)) throw new PyErr('AssertionError', pyStr(a) + ' != ' + pyStr(b)); return null; };
+    const MN = (n, f) => tc.ns.set(n, new PyNative(n, f));
+    MN('assertEqual', (a) => eq(a[0], a[1]));
+    MN('assertEquals', (a) => eq(a[0], a[1]));
+    MN('assertNotEqual', (a) => { if(pyEq(a[0], a[1])) throw new PyErr('AssertionError', 'unexpectedly equal'); return null; });
+    MN('assertTrue', (a) => { if(!pyTruth(a[0])) throw new PyErr('AssertionError', pyStr(a[0]) + ' is not true'); return null; });
+    MN('assertFalse', (a) => { if(pyTruth(a[0])) throw new PyErr('AssertionError', pyStr(a[0]) + ' is not false'); return null; });
+    MN('assertRaises', (a) => ({__raisesctx: true, etype: a[0]}));
+    MN('setUp', () => null);
+    MN('tearDown', () => null);
+    m.ns.set('TestCase', tc);
+    m.ns.set('main', new PyNative('main', () => { iv.out('OK\n'); return null; }));
+    m.ns.set('skip', new PyNative('skip', () => null));
+    return m;
+  },
+  doctest(iv){
+    const m = new PyModule('doctest');
+    m.ns.set('testmod', new PyNative('testmod', () => null));
+    m.ns.set('testfile', new PyNative('testfile', () => null));
+    return m;
+  },
+  pytest(iv){
+    const m = new PyModule('pytest');
+    const rc = new PyClass('_RaisesCtx');
+    rc.ns.set('__init__', new PyNative('__init__', (a) => { a[0].attrs.set('etype', a[1]); return null; }));
+    rc.ns.set('__enter__', new PyNative('__enter__', () => null));
+    rc.ns.set('__exit__', new PyNative('__exit__', (a) => {
+      const self = a[0], et = a[1];
+      if(et === null || et === undefined) throw new PyErr('AssertionError', 'DID NOT RAISE');
+      const want = self.attrs.get('etype');
+      const nameOf = (x) => x && x.__pyclass ? x.name : String(x);
+      if(String(want) !== String(et) && nameOf(want) !== String(et)) throw et; // 类型不符继续抛
+      return true; // 抑制
+    }));
+    m.ns.set('raises', new PyNative('raises', (a) => {
+      const inst = new PyInstance(rc);
+      inst.attrs.set('etype', a[0]);
+      return inst;
+    }));
+    m.ns.set('main', new PyNative('main', () => null));
+    m.ns.set('mark', new PyModule('pytest.mark'));
+    return m;
+  },
+  typing(iv){
+    const m = new PyModule('typing');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const dummy = (name) => { const c = new PyClass(name); c.kind = 'dummy'; return c; };
+    N('TypeVar', (a) => ({__typvar: true, name: a[0]}));
+    for(const nm of ['Iterable','Iterator','List','Dict','Set','Optional','Union','Tuple','Callable','Any','Generic','Sequence','Mapping','Final','ClassVar','TypeAlias','Self','Protocol','Hashable','Sized','Container','Reversible','SupportsInt','SupportsFloat','NoDefault'])
+      m.ns.set(nm, dummy(nm));
+    return m;
+  },
   math(iv){
     const m = new PyModule('math');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));

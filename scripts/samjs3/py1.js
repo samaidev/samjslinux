@@ -28,7 +28,7 @@ const KW = new Set(['False','None','True','and','as','assert','async','await','b
   'continue','def','del','elif','else','except','finally','for','from','global','if','import',
   'in','is','lambda','nonlocal','not','or','pass','raise','return','try','while','with','yield']);
 
-const OPS3 = ['**=','//=','>>>'];
+const OPS3 = ['**=','//=','>>>','...'];
 const OPS2 = ['**','//','<<','>>','<=','>=','==','!=','->',':=','+=','-=','*=','/=','%=','&=','|=','^='];
 const OPS1 = '+-*/%<>=()[]{},:.;&|^~@';
 
@@ -260,6 +260,7 @@ function parsePy(toks){
       case 'while': return parseWhile();
       case 'for': return parseFor();
       case 'def': return parseDef();
+      case 'match': return parseMatch();
       case 'class': return parseClass();
       case 'try': return parseTry();
       case 'with': return parseWith();
@@ -333,6 +334,7 @@ function parsePy(toks){
     const params = [];
     let seenStar = false, seenDstar = false;
     const parseOne = () => {
+      if(at('/')){ next(); return; } // 仅位置参数标记
       if(at('*')){ next(); if(at(',') || at(')')){ seenStar = true; return; } const n = expect('NAME').v; seenStar = true;
         let def = null;
         if(at('=')){ next(); def = parseExpr(); }
@@ -346,7 +348,9 @@ function parsePy(toks){
       params.push({name: n, def, star: false});
     };
     expect('(');
-    while(!at(')')){ parseOne(); if(at(',')){ next(); continue; } break; }
+    skipNew();
+    while(!at(')')){ skipNew(); parseOne(); skipNew(); if(at(',')){ next(); continue; } break; }
+    skipNew();
     expect(')');
     return params;
   }
@@ -354,6 +358,12 @@ function parsePy(toks){
   function parseDef(){
     const line = next().line;
     const name = expect('NAME').v;
+    // PEP 695 泛型函数: def quick_sort[T: Comparable](...)
+    if(at('[')){
+      next();
+      let d2 = 1;
+      while(d2 > 0 && !at('EOF')){ if(at('[')) d2++; else if(at(']')) d2--; next(); }
+    }
     const params = parseParams();
     if(at('->')){ next(); parseExpr(); } // 返回注解忽略
     const body = parseBlock();
@@ -363,6 +373,12 @@ function parsePy(toks){
   function parseClass(){
     const line = next().line;
     const name = expect('NAME').v;
+    // PEP 695 泛型类: class Node[T]:
+    if(at('[')){
+      next();
+      let d2 = 1;
+      while(d2 > 0 && !at('EOF')){ if(at('[')) d2++; else if(at(']')) d2--; next(); }
+    }
     const bases = [];
     if(at('(')){
       next();
@@ -408,8 +424,71 @@ function parsePy(toks){
     return {t: 'with', items, body, line};
   }
 
+  function parseMatch(){
+        // 软关键字: match expr: + case 模式 (字面量/通配/捕获/或模式/guard)
+        const t = peek();
+        const mline = t.line;
+        next();
+        const subject = parseExpr();
+        expect(':');
+        if(at('NEWLINE')){ skipNew(); expect('INDENT'); } else { err('match 需要缩进块', mline); }
+        const cases = [];
+        while(atv('NAME', 'case')){
+          next();
+          const pats = [];
+          while(true){
+            let pat;
+            if(atv('NAME', '_')){ next(); pat = {t: 'wild'}; }
+            else if(at('-') && toks[p+1] && (toks[p+1].t === 'INT' || toks[p+1].t === 'FLOAT')){
+              next();
+              const numTok = next();
+              pat = {t: 'lit', e: {t: 'num', v: -numTok.v, line: numTok.line}};
+            }
+            else if(['STR','INT','FLOAT','True','False','None','CHR'].includes(peek().t)){
+              pat = {t: 'lit', e: parseAtom()};
+            }
+            else {
+              const pe = parseExpr();
+              pat = pe.t === 'name' ? {t: 'capture', name: pe.v} : {t: 'lit', e: pe};
+            }
+            pats.push(pat);
+            if(at('|')){ next(); continue; }
+            break;
+          }
+          let guard = null;
+          if(at('if')){ next(); guard = parseExpr(); }
+          const body = parseBlock();
+          cases.push({pats, guard, body});
+        }
+        if(at('DEDENT')) next();
+        // 脱糖为嵌套 if
+        let chain = null;
+        for(let ci = cases.length - 1; ci >= 0; ci--){
+          const cs = cases[ci];
+          let cond = null;
+          const patCond = (pat) => pat.t === 'wild' ? {t: 'const', v: true, line: mline}
+            : pat.t === 'lit' ? {t: 'cmp', first: subject, ops: ['=='], rest: [pat.e], line: mline}
+            : {t: 'const', v: true, line: mline}; // capture 总匹配
+          cond = patCond(cs.pats[0]);
+          for(let pi = 1; pi < cs.pats.length; pi++){
+            const pc2 = patCond(cs.pats[pi]);
+            cond = {t: 'boolop', op: 'or', parts: [cond, pc2], line: mline};
+          }
+          let body2 = cs.body;
+          if(cs.guard) body2 = [{t: 'if', cond: cs.guard, body: cs.body, elifs: [], orelse: null, line: mline}];
+          const branch = {t: 'if', cond, body: body2, elifs: [], orelse: chain ? [chain] : null, line: mline};
+          chain = branch;
+        }
+        return chain || {t: 'pass', line: mline};
+      
+  }
+
   function parseSimpleStatement(){
     const t = peek();
+    // match 软关键字语句
+    if(t.t === 'NAME' && t.v === 'match' && toks[p+1] && toks[p+1].t !== '=' && toks[p+1].t !== '.' && toks[p+1].t !== '(' && toks[p+1].t !== ',' && toks[p+1].t !== ')' && toks[p+1].t !== '[' && toks[p+1].t !== ':'){
+      return parseMatch();
+    }
     switch(t.t){
       case 'pass': next(); return {t: 'pass', line: t.line};
       case 'break': next(); return {t: 'brk', line: t.line};
@@ -538,6 +617,11 @@ function parsePy(toks){
   function parseExpr(){ // 三元 / lambda
     if(at('lambda')) return parseLambda();
     const e = parseOr();
+    if(at(':=') && e.t === 'name'){
+      next();
+      const val = parseExpr();
+      return {t: 'namedexpr', name: e.v, e: val, line: e.line};
+    }
     if(at('if')){
       next();
       const cond = parseOr();
@@ -728,6 +812,7 @@ function parsePy(toks){
       case 'True': next(); return {t: 'const', v: true, line: t.line};
       case 'False': next(); return {t: 'const', v: false, line: t.line};
       case 'None': next(); return {t: 'const', v: null, line: t.line};
+      case '...': next(); return {t: 'const', v: null, line: t.line}; // Ellipsis
       case '(': {
         next();
         if(at(')')){ next(); return {t: 'tup', a: [], line: t.line}; }
@@ -759,13 +844,18 @@ function parsePy(toks){
         // 列表推导或列表
         const a = [];
         while(!at(']')){
-          const e = parseExpr();
-          if(at('for')){
-            const clauses = parseCompClauses();
-            expect(']');
-            return {t: 'comp', kind: 'list', elt: e, clauses, line: t.line};
+          if(at('*')){
+            const line2 = next().line;
+            a.push({spread: true, e: parseExpr(), line: line2});
+          } else {
+            const e = parseExpr();
+            if(at('for')){
+              const clauses = parseCompClauses();
+              expect(']');
+              return {t: 'comp', kind: 'list', elt: e, clauses, line: t.line};
+            }
+            a.push(e);
           }
-          a.push(e);
           if(at(',')){ next(); continue; }
           break;
         }

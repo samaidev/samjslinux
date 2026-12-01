@@ -192,6 +192,51 @@ CppInterp.prototype.installStd = function(){
     e2.__exit = iv.toInt(a[0]);
     throw e2;
   }));
+  G('begin', N('begin', (a) => {
+    const x = iv.refGet(a[0]);
+    if(Array.isArray(x)) return new CppIter(x, 0, 'vec');
+    if(x && x.__cppmap) return new CppIter(x, 0, 'map');
+    if(x && x.__cppset) return new CppIter(x, 0, 'set');
+    if(typeof x === 'string') return new CppIter(x, 0, 'str');
+    return null;
+  }));
+  G('end', N('end', (a) => {
+    const x = iv.refGet(a[0]);
+    if(Array.isArray(x)) return new CppIter(x, x.length, 'vec');
+    if(x && x.__cppmap) return new CppIter(x, x.m.size, 'map');
+    if(x && x.__cppset) return new CppIter(x, x.m.size, 'set');
+    if(typeof x === 'string') return new CppIter(x, x.length, 'str');
+    return null;
+  }));
+  G('assert', N('assert', (a) => {
+    if(!iv.truthy(a[0])){
+      const e2 = new Error(a[1] ? iv.toStr(a[1]) : 'assertion failed');
+      e2.__throw = true;
+      throw e2;
+    }
+    return undefined;
+  }));
+  G('is_sorted', N('is_sorted', (a) => {
+    const v = containerOf(a[0]);
+    if(!Array.isArray(v)) return true;
+    for(let i = 1; i < v.length; i++){
+      const x = iv.refGet(v[i - 1]), y = iv.refGet(v[i]);
+      if(isNum(x) && isNum(y)){ if(x > y) return false; }
+      else if(typeof x === 'string' && typeof y === 'string'){ if(x > y) return false; }
+    }
+    return true;
+  }));
+  G('size', N('size', (a) => {
+    const x = iv.refGet(a[0]);
+    if(Array.isArray(x)) return x.length;
+    if(x && x.__cppmap) return x.m.size;
+    if(x && x.__cppset) return x.m.size;
+    if(typeof x === 'string') return x.length;
+    return 0;
+  }));
+  G('time', N('time', () => Math.floor(Date.now() / 1000)));
+  G('NULL', null);
+  G('EOF', -1);
   G('RAND_MAX', 32767);
   G('INT_MAX', 2147483647);
   G('INT_MIN', -2147483648);

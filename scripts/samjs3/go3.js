@@ -225,8 +225,14 @@ GoInterp.prototype.eval = async function(e, env){
   throw new GLexErr('未知表达式: ' + e.t, 0);
 };
 
+const GO_BUILTIN_TYPES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128']);
 GoInterp.prototype.evalCall = async function(e, env){
-  const f = await this.eval(e.f, env);
+  let f;
+  if(e.f && e.f.t === 'ident' && GO_BUILTIN_TYPES.has(e.f.name) && !env.cell(e.f.name)){
+    f = {t: 'named', name: e.f.name}; // 类型转换 uint(2)
+  } else {
+    f = await this.eval(e.f, env);
+  }
   const args = [];
   for(const a of e.args) args.push(await this.eval(a, env));
   return this.callValue(f, args, e.spread);
@@ -259,6 +265,9 @@ GoInterp.prototype.callValue = async function(f, args, spread){
     return this.convert(ty, v);
   }
   if(f && f.t === 'named') return this.convert(f, args[0]);
+  if(f && f.t === 'ident' && ['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128'].includes(f.name)){
+    return this.convert({t: 'named', name: f.name}, args[0]);
+  }
   if(typeof f === 'number' || typeof f === 'string') throw new GPanic(null, '该值不可调用');
   throw new GPanic(null, '调用了一个不可调用的值');
 };
