@@ -17,13 +17,36 @@ const PY_STDIN = {
   'bubble_sort.py': '',
   'quick_sort.py': '5,2,9,1,7\n',
   'minimum_spanning_tree_kruskal.py': '9 14\n0 1 4\n0 7 8\n1 7 11\n1 2 8\n2 8 2\n7 8 7\n7 6 1\n8 6 6\n2 5 4\n6 5 2\n2 3 7\n3 5 14\n3 4 9\n4 5 10\n',
+  'levenshtein_distance.py': 'kitten\nsitting\n',
+  'counting_sort.py': '5,2,9,1,7\n',
+  'bellman_ford.py': '4\n5\n0 1 -1\n0 2 4\n1 2 3\n1 3 2\n3 1 1\n0\n',
+  'prime_numbers.py': '100\n',
 };
 
 /* ---------------- Python ---------------- */
 function runPy(file){
   const cap = [];
-  const src = fs.readFileSync(file, 'utf8');
-  const sin = PY_STDIN[path.basename(file)] || '';
+  let src = fs.readFileSync(file, 'utf8');
+  const base = path.basename(file);
+  // quadratic_probing.py 捆绑上游 hash_table.py + number_theory/prime_numbers.py(两级相对导入)
+  if(base === 'quadratic_probing.py'){
+    const ht = fs.readFileSync(DIR + '/py/hash_table.py', 'utf8');
+    const pn = fs.readFileSync(DIR + '/py/prime_numbers.py', 'utf8');
+    const cut = ht.indexOf("if __name__ ==");
+    const cutP = pn.indexOf("if __name__ ==");
+    const htLib = (cut > 0 ? ht.slice(0, cut) : ht)
+      .replace(/from \.number_theory\.prime_numbers import next_prime[^\n]*\n/g, '')
+      .replace(/from __future__[^\n]*\n/g, '');
+    const pnLib = cutP > 0 ? pn.slice(0, cutP) : pn;
+    src = pnLib + '\n\n' + htLib + '\n\n' + src.replace(/from \.hash_table import HashTable[^\n]*\n/g, '');
+  }
+  // hash_table.py 单文件也捆绑 prime_numbers.py(其相对导入 .number_theory.prime_numbers)
+  if(base === 'hash_table.py'){
+    const pn = fs.readFileSync(DIR + '/py/prime_numbers.py', 'utf8');
+    const cutP = pn.indexOf("if __name__ ==");
+    src = (cutP > 0 ? pn.slice(0, cutP) : pn) + '\n\n' + src.replace(/from \.number_theory\.prime_numbers import next_prime[^\n]*\n/g, '');
+  }
+  const sin = PY_STDIN[base] || '';
   try {
     const r = globalThis.Py.run({code: src, out: (s) => cap.push(s), err: (s) => cap.push(s), stdin: sin});
     return {ok: r.ok, out: cap.join(''), error: r.error || ''};

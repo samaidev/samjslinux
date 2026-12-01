@@ -104,7 +104,7 @@ function lexCpp(src){
 }
 
 /* 类型名(用于声明识别) */
-const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int']);
+const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int','list','array','domain_error','invalid_argument','length_error','out_of_range','logic_error','runtime_error','range_error','overflow_error','underflow_error','ofstream','ifstream','fstream','mt19937','default_random_engine','random_device','minstd_rand']);
 
 function parseCpp(src, knownClasses){
   const toks = lexCpp(src);
@@ -132,13 +132,23 @@ function parseCpp(src, knownClasses){
     if(at('unsigned') || at('signed') || at('long') || at('short')){ next(); while(at('int') || at('long') || at('unsigned') || at('short')) next(); return {t: 'type', name: 'int', const_: isConst, ref: false, ptr: false}; }
     let base;
     const t0 = peek();
-    if(t0.t === 'NAME' && (BUILTIN_TYPES.has(t0.v) || classSet.has(t0.v)) || isTypeName(t0)){
+    if(t0.t === 'NAME' && toks[p+1] && toks[p+1].t === '::'){
+      // 命名空间限定类型: graph::Graph — 消费前缀, 取末端类型名
+      const save5 = p;
+      let qual = t0.v; next();
+      while(at('::') && toks[p+1] && toks[p+1].t === 'NAME'){ next(); qual += '::' + next().v; }
+      const lastSeg = qual.split('::').pop();
+      if(BUILTIN_TYPES.has(qual) || classSet.has(qual) || (lastSeg && classSet.has(lastSeg))){
+        base = qual;
+      } else { p = save5; }
+    }
+    if(base === undefined && t0.t === 'NAME' && (BUILTIN_TYPES.has(t0.v) || classSet.has(t0.v)) || isTypeName(t0)){
       next();
       base = t0.v;
     } else if(t0.t === 'auto'){
       next();
       base = 'auto';
-    } else if(t0.t === 'string' || t0.t === 'vector' || t0.t === 'map' || t0.t === 'set' || t0.t === 'pair' || t0.t === 'stack' || t0.t === 'queue' || t0.t === 'priority_queue' || t0.t === 'deque'){
+    } else if(t0.t === 'string' || t0.t === 'vector' || t0.t === 'map' || t0.t === 'set' || t0.t === 'pair' || t0.t === 'stack' || t0.t === 'queue' || t0.t === 'priority_queue' || t0.t === 'deque' || t0.t === 'list' || t0.t === 'array'){
       next();
       base = t0.t;
     } else if(t0.t === 'int' || t0.t === 'double' || t0.t === 'float' || t0.t === 'bool' || t0.t === 'char' || t0.t === 'void'){
@@ -167,7 +177,7 @@ function parseCpp(src, knownClasses){
         // 实参: 类型或字面量
         // NAME 后跟 '<' 视为模板 id (greater<pair<int,int>> 等比较器)
         if(isTypeName(peek()) || at('int') || at('double') || at('string') || (peek().t === 'NAME' && toks[p+1] && toks[p+1].t === '<')){ const ty = parseType(); targs.push({t: 'targ', type: ty}); }
-        else targs.push(parseExpr());
+        else targs.push(parseUnary()); // 非类型实参: 一元/字面量即可, 严禁把闭合 '>' 当比较运算符
         // 内层类型可能已消耗 >> — 外层若见非模板标记则结束
         if(!at('<') && !at('>') && !at('>>') && !at(',')) break;
         continue;
@@ -502,6 +512,13 @@ function parseCpp(src, knownClasses){
     const t = peek();
     if(t.t === 'const' || t.t === 'static' || t.t === 'constexpr' || t.t === 'inline') return true;
     if(t.t === 'NAME' && (BUILTIN_TYPES.has(t.v) || classSet.has(t.v))) return true;
+    if(t.t === 'NAME' && toks[p+1] && toks[p+1].t === '::'){
+      // 命名空间限定: graph::Graph<int> g — 链末端是类型名才算声明
+      let i = p;
+      while(toks[i] && toks[i].t === 'NAME' && toks[i+1] && toks[i+1].t === '::') i += 2;
+      const last = toks[i];
+      if(last && last.t === 'NAME' && (BUILTIN_TYPES.has(last.v) || classSet.has(last.v))) return true;
+    }
     if(BUILTIN_TYPES.has(t.t)){
       // 类型关键字后须跟 变量名/</*/&/:: 才是声明; 否则可能是同名变量的表达式 (queue.t[...])
       const n1 = toks[p+1];
@@ -756,7 +773,8 @@ function parseCpp(src, knownClasses){
       let name = null;
       if(at('NAME') || at('this')){ if(at('this')){ next(); } name = expect('NAME').v; }
       if(at('[')){ next(); if(!at(']')) parseExpr(); expect(']'); ty = {t: 'type', name: 'vector', ref: true}; }
-      params.push({name, type: ty});
+      if(at('=')){ next(); const dv = parseExpr(); params.push({name, type: ty, dflt: dv}); }
+      else params.push({name, type: ty});
       if(at(',')){ next(); continue; }
       break;
     }
@@ -840,6 +858,7 @@ function parseCpp(src, knownClasses){
       }
       let body = null;
       if(at('{')) body = parseBlock();
+      else if(at('=')){ next(); if(at('default') || at('delete') || at('0')) next(); expect(';'); }
       else expect(';');
       return {kind: 'ctor', params, body, inits};
     }
@@ -903,6 +922,11 @@ function parseCpp(src, knownClasses){
     const tparams = [];
     while(!at('>')){
       if(at('typename') || at('class')){ next(); if(at('NAME')){ const tp = next().v; tparams.push(tp); classSet.add(tp); } }
+      else if(at('size_t') || at('int') || at('long') || at('unsigned') || at('short') || (peek().t === 'NAME' && BUILTIN_TYPES.has(peek().v))){
+        // 非类型模板参数: size_t N / int N — 按类型参数对待 (仅消耗, 不参与实参匹配)
+        next();
+        if(at('NAME')){ const tp = next().v; tparams.push(tp); classSet.add(tp); }
+      }
       if(at(',')){ next(); continue; }
       break;
     }
@@ -1201,7 +1225,7 @@ class CppInterp {
     if(n === 'bool') return false;
     if(n === 'char') return '\0';
     if(n === 'string') return '';
-    if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(n)) return this.makeContainer(n);
+    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array'].includes(n)) return this.makeContainer(n);
     if(ty.ptr || ty.ref) return null;
     const c = this.findClass(n);
     if(c) return this.newInstance(n, []);
@@ -1216,6 +1240,8 @@ class CppInterp {
     if(name === 'queue') return {__queue: true, a: []};
     if(name === 'priority_queue') return {__pq: true, a: []};
     if(name === 'deque') return [];
+    if(name === 'list'){ const a = []; a.__islist = true; return a; }
+    if(name === 'array') return [];
     return null;
   }
   newInstance(clsName, args, argExprs, env){
@@ -1358,16 +1384,18 @@ class CppInterp {
             const n2 = sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : arr2.length;
             while(arr2.length < n2) arr2.push(this.defaultOf(st.type));
             v = arr2;
+            // 标量 C 数组标记 __carray: 区别于 vector 指针的 p[0] 语义
+            if(st.type && ['int','long','short','double','float','bool','char','size_t','int64_t','uint64_t','int32_t','uint32_t'].includes(st.type.name)) v.__carray = true;
           } else if(sp.init){
             if(sp.init.t === 'ctorinit') v = await this.evalCtorInit(sp.init.args, st.type, env);
-            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string'].includes(st.type.name) ? await this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
+            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array'].includes(st.type.name) ? await this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
             else v = await this.eval(sp.init, env);
           } else if(sp.isArray){
             v = new Array(sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
             v.__carray = true;
           } else if(st.type && !st.type.ptr && !st.type.ref && this.findClass(st.type.name)){
             v = await this.construct(st.type.name, [], st.type);
-          } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(st.type.name)){
+          } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(st.type.name)){
             v = this.constructContainer(st.type.name, [], st.type);
           } else v = this.defaultOf(st.type);
           const c = env.declare(sp.name, v);
@@ -1523,9 +1551,33 @@ class CppInterp {
     return await this.construct(type ? type.name : null, vals, type);
   }
   async evalBraceContainer(type, items, env){
-    if(type.name === 'vector' || type.name === 'deque'){
+    if(type.name === 'vector' || type.name === 'deque' || type.name === 'array' || type.name === 'list'){
       const arr = [];
-      for(const it of items) arr.push(await this.eval(it, env));
+      // 行上下文: 元素类型是 pair 时保持 pair 语义, 否则 {1,2} 是子容器
+      const targs = type.args ? type.args.filter(x => x && x.t === 'targ') : [];
+      const firstTargName = targs.length && targs[0].type ? targs[0].type.name : null;
+      const rowMode = firstTargName !== 'pair';
+      const evalRow = async (node) => {
+        if(node.t === 'bracelit'){
+          const row = [];
+          for(const sub of node.items) row.push(await evalRow(sub));
+          return row;
+        }
+        return await this.eval(node, env);
+      };
+      // 聚合层展开: g{{{1,2},{3,4}}} 的 decl 花括号内只有单个"聚合 bracelit" → 展平一层
+      let effItems = items;
+      if(rowMode && items.length === 1 && items[0].t === 'bracelit' && items[0].items.length && items[0].items.every(x => x.t === 'bracelit')) effItems = items[0].items;
+      for(const it of effItems){
+        if(rowMode && it.t === 'bracelit' && it.items.some(x => x.t === 'bracelit')) arr.push(await evalRow(it));
+        else {
+          const v = await this.eval(it, env);
+          // 单层 bracelit 行: {1,2} 按上下文区分子容器/pair
+          if(rowMode && it.t === 'bracelit' && v && v.__pair) arr.push([v.first, v.second]);
+          else arr.push(v);
+        }
+      }
+      if(type.name === 'list') arr.__islist = true;
       return arr;
     }
     if(type.name === 'map'){
@@ -1545,7 +1597,7 @@ class CppInterp {
     return null;
   }
   async construct(clsName, args, ty){
-    if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(clsName)) return this.constructContainer(clsName, args, ty);
+    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(clsName)) return this.constructContainer(clsName, args, ty);
     if(clsName === 'string') return args.length ? this.toStr(args[0]) : '';
     const info = this.findClass(clsName);
     if(info) return this.initInstance(clsName, args);
@@ -1587,7 +1639,7 @@ class CppInterp {
         let fill = args.length > 1 ? args[1] : 0;
         if(args.length === 1 && ty && ty.args && ty.args[0] && ty.args[0].type){
           const targ = ty.args[0].type;
-          if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(targ.name)) fill = this.makeContainer(targ.name);
+          if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array'].includes(targ.name)) fill = this.makeContainer(targ.name);
           else if(targ.name === 'string') fill = '';
         }
         // C++ 语义: 每个元素独立拷贝 (Array.fill 会共享同一引用)
@@ -1610,12 +1662,36 @@ class CppInterp {
       return {__pq: true, a: [], __pqmin: /greater/.test(cmpName), __pqcmp: cmpName};
     }
     if(name === 'deque') return [];
+    if(name === 'list'){
+      if(args.length === 1 && Array.isArray(args[0])){ const a = args[0].slice(); a.__islist = true; return a; }
+      const a = []; a.__islist = true; return a;
+    }
+    if(name === 'array'){
+      if(args.length === 1 && Array.isArray(args[0])) return args[0].slice();
+      if(args.length >= 1 && isNum(args[0])) return Array.from({length: this.toInt(args[0])}, () => this.deepCopyValue(args.length > 1 ? args[1] : 0));
+      return [];
+    }
+    // 伪随机数引擎: mt19937 / random_device / default_random_engine (确定性 LCG 近似)
+    if(name === 'mt19937' || name === 'random_device' || name === 'default_random_engine' || name === 'minstd_rand'){
+      return this.makeRng(args.length && isNum(args[0]) ? this.toInt(args[0]) : (Date.now() >>> 0));
+    }
     return null;
+  }
+  makeRng(seed){
+    let st = (seed >>> 0) || 0x9e3779b9;
+    // 可调用对象: gen() 每次返回一个 32bit 伪随机数
+    return new CppNative('rng', () => {
+      st = (st + 0x6D2B79F5) | 0;
+      let t = Math.imul(st ^ (st >>> 15), 1 | st);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (t ^ (t >>> 14)) >>> 0;
+    });
   }
 
   catchMatches(v, ctype){
     if(!ctype) return true; // catch(...)
     const n = ctype.name;
+    if(v && v.__cppexc) return n === v.excName || n === 'exception' || (v.excFamily || []).includes(n) || n === 'std::exception';
     if(typeof v === 'string') return n === 'char' || n === 'string';
     if(isNum(v)) return n === 'int' || n === 'double' || n === 'float';
     if(typeof v === 'boolean') return n === 'bool';
@@ -1681,6 +1757,7 @@ class CppInterp {
         }
         if(e.op === '*'){
           const v = derefRef(await this.eval(e.e, env));
+          if(v && v.__iter) return v.v[v.pos];
           if(v && v.__ref) return v.get();
           if(v && v.__boxed) return v.cell.v;
           return v;
@@ -1795,8 +1872,14 @@ class CppInterp {
         return this.convertTo(v, e.type);
       }
       case 'convert': {
-        // T(x, ...) — 直接取实参求值, 不把 T 当变量
-        if(e.e && e.e.t === 'call'){
+        // T(x, ...) — 若 T 是注册过的可调用类型(标准异常类等), 真正调用其构造器
+        if(e.e && e.e.t === 'call' && e.type && e.type.name){
+          const ctorCell = env.cell(e.type.name);
+          if(ctorCell && ctorCell.v && ctorCell.v.__native){
+            const args4 = [];
+            for(const a of e.e.args) args4.push(await this.eval(a, env));
+            return this.callValue(ctorCell.v, args4);
+          }
           const vals3 = [];
           for(const a of e.e.args) vals3.push(await this.eval(a, env));
           return this.convertTo(vals3[0], e.type);
@@ -1805,7 +1888,7 @@ class CppInterp {
         return this.convertTo(v, e.type);
       }
       case 'braceinit': {
-        return this.evalBraceContainer(e.type ? {name: e.type.name} : {name: 'vector'}, e.items, env);
+        return this.evalBraceContainer(e.type ? e.type : {name: 'vector'}, e.items, env);
       }
       case 'bracelit': {
         const vals2 = [];
@@ -1905,6 +1988,7 @@ class CppInterp {
     if(isNum(a) && isNum(b)) return a === b;
     if(typeof a === 'string' && typeof b === 'string') return a === b;
     if((a === null && b === undefined) || (a === undefined && b === null)) return true;
+    if(a && a.__iter && b && b.__iter) return a.v === b.v && a.pos === b.pos;
     if(a && a.__pair && b && b.__pair) return this.cppEq(a.first, b.first) && this.cppEq(a.second, b.second);
     if(a && a.__cppobj && b && b.__cppobj){
       const ov = this.findMethod(a.clsName, 'operator==');
@@ -1913,6 +1997,7 @@ class CppInterp {
     return false;
   }
   numAdd(v, d){
+    if(v && v.__iter) return new CppIter(v.v, v.pos + d, v.kind);
     if(typeof v === 'string' && v.length === 1) return String.fromCharCode(v.charCodeAt(0) + d);
     return v + d;
   }
@@ -1971,6 +2056,7 @@ class CppInterp {
     }
     if(lhs.t === 'un' && lhs.op === '*'){
       const p = await this.eval(lhs.e, env);
+      if(p && p.__iter){ p.v[p.pos] = val; return; }
       if(p && p.__boxed){ p.cell.v = val; return; }
       if(p && p.__ref){ p.set(val); return; }
       throw new ThrowSig('无效的解引用赋值');
@@ -2047,7 +2133,8 @@ class CppInterp {
       throw new ThrowSig("class " + obj.clsName + " 没有成员 '" + name + "'");
     }
     if(typeof obj === 'string') return this.stringMember(obj, name);
-    if(Array.isArray(obj)) return this.vectorMember(obj, name);
+    if(Array.isArray(obj)) return obj.__islist ? this.listMember(obj, name) : this.vectorMember(obj, name);
+    if(obj && obj.__cppexc) return name === 'what' ? new CppNative('what', () => obj.msg) : null;
     if(obj && obj.__cppmap) return this.mapMember(obj, name);
     if(obj && obj.__cppset) return this.setMember(obj, name);
     if(obj && obj.__pair) return name === 'first' ? obj.first : name === 'second' ? obj.second : null;
@@ -2147,7 +2234,7 @@ class CppInterp {
       const env = new CppEnv(f.env);
       let ai = 0;
       for(const pp of f.params || []){
-        let v = ai < args.length ? this.unwrapArg(args[ai]) : this.defaultOf(pp.type);
+        let v = ai < args.length ? this.unwrapArg(args[ai]) : (pp.dflt ? this.evalSyncLike(pp.dflt) : this.defaultOf(pp.type));
         if(pp.type && pp.type.ref){
           const a = ai < args.length ? args[ai] : null;
           if(a && a.__ref) v = a;
@@ -2193,7 +2280,7 @@ class CppInterp {
         const env = new CppEnv(f.env);
         let ai = 0;
         for(const pp of f.params || []){
-          let v = ai < args.length ? this.unwrapArg(args[ai]) : this.defaultOf(pp.type);
+          let v = ai < args.length ? this.unwrapArg(args[ai]) : (pp.dflt ? this.evalSyncLike(pp.dflt) : this.defaultOf(pp.type));
           if(pp.type && pp.type.ref){
             const a = ai < args.length ? args[ai] : null;
             if(a && a.__ref) v = a;
@@ -2253,7 +2340,7 @@ class CppInterp {
     this.bindFields(obj, cenv);
     let ai = 0;
     for(const pp of m.params || []){
-      let v = ai < args.length ? this.unwrapArg(args[ai]) : this.defaultOf(pp.type);
+      let v = ai < args.length ? this.unwrapArg(args[ai]) : (pp.dflt ? this.evalSyncLike(pp.dflt) : this.defaultOf(pp.type));
       if(pp.type && pp.type.ref){
         const a = ai < args.length ? args[ai] : null;
         if(a && a.__ref) v = a;
@@ -2411,11 +2498,68 @@ class CppInterp {
       case 'at': return N((a) => { const i = this.toInt(a[0]); if(i < 0 || i >= v.length){ const e2 = new Error('vector::_M_range_check'); e2.__throw = true; throw e2; } return v[i]; });
       case 'resize': return N((a) => { const n = this.toInt(a[0]); const fill = a.length > 1 ? a[1] : 0; while(v.length < n) v.push(fill); v.length = Math.min(v.length, n); return undefined; });
       case 'insert': return N((a) => { const it = a[0]; const pos = it && it.__iter ? it.pos : this.toInt(a[0]); v.splice(pos, 0, a[1] && a[1].__ref ? a[1].get() : a[1]); return undefined; });
-      case 'erase': return N((a) => { const it = a[0]; if(it && it.__iter){ v.splice(it.pos, 1); return undefined; } const pos = this.toInt(a[0]); v.splice(pos, a.length > 1 ? this.toInt(a[1]) : 1); return undefined; });
+      case 'erase': return N((a) => { const it = a[0]; if(it && it.__iter){ v.splice(it.pos, 1); return new CppIter(v, it.pos, v.__islist ? 'list' : 'vec'); } const pos = this.toInt(a[0]); v.splice(pos, a.length > 1 ? this.toInt(a[1]) : 1); return new CppIter(v, pos, v.__islist ? 'list' : 'vec'); });
       case 'begin': return N(() => new CppIter(v, 0, 'vec'));
       case 'end': return N(() => new CppIter(v, v.length, 'vec'));
     }
     throw new ThrowSig('vector 没有方法 ' + name);
+  }
+  listMember(v, name){
+    const N = (fn) => new CppNative(name, fn);
+    switch(name){
+      case 'push_back': return N((a) => { v.push(a[0] && a[0].__ref ? a[0].get() : a[0]); return undefined; });
+      case 'push_front': return N((a) => { v.unshift(a[0] && a[0].__ref ? a[0].get() : a[0]); return undefined; });
+      case 'pop_back': return N(() => v.pop());
+      case 'pop_front': return N(() => v.shift());
+      case 'front': return N(() => v[0]);
+      case 'back': return N(() => v[v.length - 1]);
+      case 'size': return N(() => v.length);
+      case 'empty': return N(() => v.length === 0);
+      case 'clear': return N(() => { v.length = 0; return undefined; });
+      case 'at': return N((a) => v[this.toInt(a[0])]);
+      case 'resize': return N((a) => { const n2 = this.toInt(a[0]); const fill = a.length > 1 ? a[1] : 0; while(v.length < n2) v.push(fill); v.length = Math.min(v.length, n2); return undefined; });
+      case 'insert': return N((a) => { const it = a[0]; const pos = it && it.__iter ? it.pos : this.toInt(a[0]); v.splice(pos, 0, a[1] && a[1].__ref ? a[1].get() : a[1]); return undefined; });
+      case 'erase': return N((a) => { const it = a[0]; if(it && it.__iter){ v.splice(it.pos, 1); return new CppIter(v, it.pos, 'list'); } const pos = this.toInt(a[0]); v.splice(pos, a.length > 1 ? this.toInt(a[1]) : 1); return new CppIter(v, pos, 'list'); });
+      case 'begin': return N(() => new CppIter(v, 0, 'list'));
+      case 'end': return N(() => new CppIter(v, v.length, 'list'));
+      case 'merge': return N((a) => {
+        const o = a[0]; if(!(o && o.__islist)) return undefined;
+        const out = [];
+        let i = 0, j = 0;
+        while(i < v.length && j < o.length) out.push(this.lessVal(o[j], v[i]) ? o[j++] : v[i++]);
+        while(i < v.length) out.push(v[i++]);
+        while(j < o.length) out.push(o[j++]);
+        v.length = 0; for(const x of out) v.push(x);
+        o.length = 0;
+        return undefined;
+      });
+      case 'unique': return N(() => { const out = []; for(const x of v){ if(!out.length || !this.cppEq(out[out.length - 1], x)) out.push(x); } v.length = 0; for(const x of out) v.push(x); return undefined; });
+      case 'remove': return N((a) => { const val = a[0]; const keep = v.filter((x) => !this.cppEq(x, val)); v.length = 0; for(const x of keep) v.push(x); return undefined; });
+      case 'reverse': return N(() => { v.reverse(); return undefined; });
+      case 'sort': return N((a) => { this.sortArrInPlace(v, a[0]); return undefined; });
+      case 'splice': return N((a) => {
+        const o = a[0]; if(!(o && o.__islist)) return undefined;
+        if(a.length === 2 && a[1] && a[1].__iter){ const p = a[1].pos; const x = o[p]; o.splice(p, 1); v.push(x); return undefined; }
+        if(a.length === 3 && a[1] && a[1].__iter && a[2] && a[2].__iter){ const x = o[a[1].pos]; o.splice(a[1].pos, 1); v.push(x); return undefined; }
+        for(const x of o.slice()) v.push(x); o.length = 0;
+        return undefined;
+      });
+    }
+    throw new ThrowSig('list 没有方法 ' + name);
+  }
+  sortArrInPlace(arr, cmp){
+    if(cmp && (cmp.__cppfunc || cmp.__native)){
+      const syncFn = globalThis.__cppCallSync;
+      arr.sort((x, y) => { const r = cmp.__cppfunc ? (syncFn ? syncFn(cmp, [x, y]) : null) : cmp.fn([x, y]); return this.truthy(r) ? -1 : 1; });
+      return;
+    }
+    arr.sort((x, y) => { if(isNum(x) && isNum(y)) return x - y; if(typeof x === 'string' && typeof y === 'string') return x < y ? -1 : x > y ? 1 : 0; return 0; });
+  }
+  lessVal(a, b){
+    if(isNum(a) && isNum(b)) return a < b;
+    if(typeof a === 'string' && typeof b === 'string') return a < b;
+    if(a && a.__pair && b && b.__pair) return this.lessVal(a.first, b.first) || (this.cppEq(a.first, b.first) && this.lessVal(a.second, b.second));
+    return false;
   }
   mapMember(m, name){
     const N = (fn) => new CppNative(name, fn);
@@ -2565,6 +2709,46 @@ CppInterp.prototype.installStd = function(){
     return undefined;
   }));
   G('make_pair', N('make_pair', (a) => new CppPair(iv.refGet(a[0]), iv.refGet(a[1]))));
+  G('memset', N('memset', (a) => {
+    const v = iv.refGet(a[0]);
+    if(Array.isArray(v) && iv.toInt(a[1]) === 0) v.fill(0);
+    return v;
+  }));
+  G('memcpy', N('memcpy', (a) => iv.refGet(a[0])));
+  /* std::shuffle(first, last, eng) — Fisher-Yates, eng 为可调用 RNG */
+  G('shuffle', N('shuffle', (a) => {
+    const arr = a[0] && a[0].__iter ? a[0].v : (Array.isArray(a[0]) ? a[0] : null);
+    const start = a[0] && a[0].__iter ? a[0].pos : 0;
+    const end = a[1] && a[1].__iter ? a[1].pos : (arr ? arr.length : 0);
+    if(!arr) return undefined;
+    const rand32 = () => {
+      const eng = a[2];
+      if(eng && eng.__native) return iv.toInt(eng.fn([])) >>> 0;
+      if(typeof eng === 'function') return iv.toInt(eng()) >>> 0;
+      return (Date.now() * 2654435761) >>> 0;
+    };
+    for(let i = end - 1; i > start; i--){
+      const j = start + (rand32() % (i - start + 1));
+      const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+    }
+    return undefined;
+  }));
+  /* 标准异常类: throw std::domain_error("msg") → {__cppexc} 对象; catch 按名字/家族匹配 */
+  const EXC_DEF = {
+    domain_error: ['logic_error', 'exception'],
+    invalid_argument: ['logic_error', 'exception'],
+    length_error: ['logic_error', 'exception'],
+    out_of_range: ['logic_error', 'exception'],
+    logic_error: ['exception'],
+    runtime_error: ['exception'],
+    range_error: ['runtime_error', 'exception'],
+    overflow_error: ['runtime_error', 'exception'],
+    underflow_error: ['runtime_error', 'exception'],
+  };
+  for(const [en, fam] of Object.entries(EXC_DEF)){
+    const ctor = N(en, (a) => ({__cppexc: true, excName: en, excFamily: fam, msg: a.length ? iv.toStr(a[0]) : en}));
+    this.globals.declare(en, ctor);
+  }
 
   /* ---------- algorithm ---------- */
   const containerOf = (x) => {
@@ -2600,6 +2784,7 @@ CppInterp.prototype.installStd = function(){
       });
     }
   }
+  globalThis.__cppCallSync = callSync;
   function callSync(f, args){
     // 同步调用 CppFunc(用于 sort 比较器等回调)
     if(f.__native) return f.fn(args);
@@ -2742,6 +2927,12 @@ CppInterp.prototype.installStd = function(){
   G('RAND_MAX', 32767);
   G('INT_MAX', 2147483647);
   G('INT_MIN', -2147483648);
+  G('INT32_MAX', 2147483647);
+  G('INT32_MIN', -2147483648);
+  G('UINT32_MAX', 4294967295);
+  G('INT64_MAX', 9223372036854775807);
+  G('UINT64_MAX', 18446744073709551615);
+  G('SIZE_MAX', 4294967295);
   G('DBL_MAX', Number.MAX_VALUE);
 
   /* ---------- Ref 工具 ---------- */

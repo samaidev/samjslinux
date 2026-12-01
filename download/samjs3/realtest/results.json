@@ -1,9 +1,37 @@
 {
   "py": [
     {
+      "file": "bellman_ford.py",
+      "ok": true,
+      "out": "Enter number of vertices: Enter number of edges: Edge  1\nEnter source, destination, weight: Edge  2\nEnter source, destination, weight: Edge  3\nEnter source, destination, weight: Edge  4\nEnter source, destination, weight: Edge  5\nEnter source, destination, weight: \nEnter shortest path source:Vertex\tShortest Distance from vertex 0\n0\t\t0\n1\t\t-1\n2\t\t2\n3\t\t1\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "breadth_first_search.py",
+      "ok": true,
+      "out": "0  :  1 -> 2\n1  :  2\n2  :  0 -> 3\n3  :  3\n",
+      "error": "",
+      "kind": ""
+    },
+    {
       "file": "bubble_sort.py",
       "ok": true,
       "out": "\nIterative bubble sort:\n-50,-49,-48,-47,-46,-45,-44,-43,-42,-41,-40,-39,-38,-37,-36,-35,-34,-33,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49\nProcessing time (iterative): 0.00000s for 10,000 runs\n\nRecursive bubble sort:\n-50,-49,-48,-47,-46,-45,-44,-43,-42,-41,-40,-39,-38,-37,-36,-35,-34,-33,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49\nProcessing time (recursive): 0.00000s for 10,000 runs\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "catalan_number.py",
+      "ok": true,
+      "out": "",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "counting_sort.py",
+      "ok": true,
+      "out": "Enter numbers separated by a comma:\n[1, 2, 5, 7, 9]\n",
       "error": "",
       "kind": ""
     },
@@ -17,7 +45,35 @@
     {
       "file": "fibonacci.py",
       "ok": true,
-      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.9998 ms\nfib_recursive_cached runtime: 0.0000 µs\nfib_recursive runtime: 17.2340 s\nfib_matrix_np runtime: 0.0000 µs\n",
+      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 999.9275 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 17.2910 s\nfib_matrix_np runtime: 0.0000 µs\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "floyd_warshall.py",
+      "ok": true,
+      "out": "11\n16\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "hash_table.py",
+      "ok": true,
+      "out": "",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "is_valid_email_address.py",
+      "ok": true,
+      "out": "Email address simple@example.com is valid\nEmail address very.common@example.com is valid\nEmail address disposable.style.email.with+symbol@example.com is valid\nEmail address other-email-with-hyphen@and.subdomains.example.com is valid\nEmail address fully-qualified-domain@example.com is valid\nEmail address user.name+tag+sorting@example.com is valid\nEmail address x@example.com is valid\nEmail address example-indeed@strange-example.com is valid\nEmail address test/test@test.com is valid\nEmail address 123456789012345678901234567890123456789012345678901234567890123@example.com is valid\nEmail address admin@mailserver1 is valid\nEmail address example@s.example is valid\nEmail address Abc.example.com is not valid\nEmail address A@b@c@example.com is not valid\nEmail address abc@example..com is not valid\nEmail address a(c)d,e:f;g<h>i[j\\k]l@example.com is not valid\nEmail address 12345678901234567890123456789012345678901234567890123456789012345@example.com is not valid\nEmail address i.like.underscores@but_its_not_allowed_in_this_part is not valid\nEmail address  is not valid\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "juggler_sequence.py",
+      "ok": true,
+      "out": "",
       "error": "",
       "kind": ""
     },
@@ -25,6 +81,13 @@
       "file": "knuth_morris_pratt.py",
       "ok": true,
       "out": "",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "levenshtein_distance.py",
+      "ok": true,
+      "out": "Enter the first word for Levenshtein distance:\nEnter the second word for Levenshtein distance:\nlevenshtein_distance(first_word, second_word) = 3\nlevenshtein_distance_optimized(first_word, second_word) = 3\nlevenshtein_distance           finished 25,000 runs in 0.00000 seconds\nlevenshtein_distance_optimized finished 25,000 runs in 0.00000 seconds\n",
       "error": "",
       "kind": ""
     },
@@ -57,6 +120,13 @@
       "kind": ""
     },
     {
+      "file": "n_queens.py",
+      "ok": true,
+      "out": "Q . . . . . . . \n. . . . Q . . . \n. . . . . . . Q \n. . . . . Q . . \n. . Q . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . Q . . . . \n\nQ . . . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . Q . . . . . \n. . . . . . Q . \n. . . Q . . . . \n. Q . . . . . . \n. . . . Q . . . \n\nQ . . . . . . . \n. . . . . . Q . \n. . . Q . . . . \n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . Q . . . \n. . Q . . . . . \n\nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \n. . . . . Q . . \n. . Q . . . . . \n\n. Q . . . . . . \n. . . Q . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n\n. Q . . . . . . \n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . . Q . . . . \n\n. Q . . . . . . \n. . . . Q . . . \n. . . . . . Q . \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . Q . . . . . \n\n. Q . . . . . . \n. . . . . Q . . \nQ . . . . . . . \n. . . . . . Q . \n. . . Q . . . . \n. . . . . . . Q \n. . Q . . . . . \n. . . . Q . . . \n\n. Q . . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . Q . . . . . \nQ . . . . . . . \n. . . Q . . . . \n. . . . . . Q . \n. . . . Q . . . \n\n. Q . . . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . . . Q . . . \nQ . . . . . . . \n. . . Q . . . . \n\n. Q . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n. . . . . . . Q \nQ . . . . . . . \n. . . Q . . . . \n. . . . . Q . . \n. . Q . . . . . \n\n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . Q . . . \n. . . . . . Q . \n. . . Q . . . . \n\n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \n. . . . . Q . . \n\n. . Q . . . . . \n. . . . Q . . . \n. Q . . . . . . \n. . . . . . . Q \nQ . . . . . . . \n. . . . . . Q . \n. . . Q . . . . \n. . . . . Q . . \n\n. . Q . . . . . \n. . . . Q . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . . Q . . . . \n. . . . . . Q . \nQ . . . . . . . \n\n. . Q . . . . . \n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n\n. . Q . . . . . \n. . . . Q . . . \n. . . . . . . Q \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . Q . . \n\n. . Q . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . Q . . . \n. . . . . . . Q \nQ . . . . . . . \n. . . . . . Q . \n. . . Q . . . . \n\n. . Q . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . Q . . . . \n. . . . . . . Q \n. . . . Q . . . \n\n. . Q . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . . . Q . \n. . . . Q . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . Q . . . . \n\n. . Q . . . . . \n. . . . . Q . . \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . . Q . . . \n. . . . . . Q . \n. Q . . . . . . \n\n. . Q . . . . . \n. . . . . Q . . \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n\n. . Q . . . . . \n. . . . . Q . . \n. . . . . . . Q \nQ . . . . . . . \n. . . Q . . . . \n. . . . . . Q . \n. . . . Q . . . \n. Q . . . . . . \n\n. . Q . . . . . \n. . . . . Q . . \n. . . . . . . Q \nQ . . . . . . . \n. . . . Q . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . Q . . . . \n\n. . Q . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n\n. . Q . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . . . Q \n. . . . Q . . . \nQ . . . . . . . \n. . . Q . . . . \n. . . . . Q . . \n\n. . Q . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . . Q . . . . \nQ . . . . . . . \n. . . . Q . . . \n\n. . Q . . . . . \n. . . . . . . Q \n. . . Q . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . Q . . . \n\n. . . Q . . . . \nQ . . . . . . . \n. . . . Q . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . Q . . . . \nQ . . . . . . . \n. . . . Q . . . \n. . . . . . . Q \n. . . . . Q . . \n. . Q . . . . . \n. . . . . . Q . \n. Q . . . . . . \n\n. . . Q . . . . \n. Q . . . . . . \n. . . . Q . . . \n. . . . . . . Q \n. . . . . Q . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . . Q . \n\n. . . Q . . . . \n. Q . . . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . Q . . \n. . . . . . . Q \nQ . . . . . . . \n. . . . Q . . . \n\n. . . Q . . . . \n. Q . . . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . . . Q . . . \nQ . . . . . . . \n\n. . . Q . . . . \n. Q . . . . . . \n. . . . . . Q . \n. . . . Q . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . Q . . . . . \n\n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . Q . . . \n. . . . . . Q . \n\n. . . Q . . . . \n. . . . . Q . . \nQ . . . . . . . \n. . . . Q . . . \n. Q . . . . . . \n. . . . . . . Q \n. . Q . . . . . \n. . . . . . Q . \n\n. . . Q . . . . \n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n. . . . Q . . . \n\n. . . Q . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n. Q . . . . . . \n\n. . . Q . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . . . . . Q \n. . . . Q . . . \n. Q . . . . . . \n. . . . . Q . . \n. . Q . . . . . \n\n. . . Q . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . Q . . . \nQ . . . . . . . \n. . . . . Q . . \n\n. . . Q . . . . \n. . . . . . Q . \n. . . . Q . . . \n. Q . . . . . . \n. . . . . Q . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . . . Q \n\n. . . Q . . . . \n. . . . . . Q . \n. . . . Q . . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n\n. . . Q . . . . \n. . . . . . . Q \nQ . . . . . . . \n. . Q . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n\n. . . Q . . . . \n. . . . . . . Q \nQ . . . . . . . \n. . . . Q . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . Q . . \n. . Q . . . . . \n\n. . . Q . . . . \n. . . . . . . Q \n. . . . Q . . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . Q . . \n\n. . . . Q . . . \nQ . . . . . . . \n. . . Q . . . . \n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . . . Q . \n. . Q . . . . . \n\n. . . . Q . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . . Q . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . Q . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . Q . . . . \n\n. . . . Q . . . \n. Q . . . . . . \n. . . Q . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n\n. . . . Q . . . \n. Q . . . . . . \n. . . Q . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . . . Q \n. . . . . Q . . \nQ . . . . . . . \n\n. . . . Q . . . \n. Q . . . . . . \n. . . . . Q . . \nQ . . . . . . . \n. . . . . . Q . \n. . . Q . . . . \n. . . . . . . Q \n. . Q . . . . . \n\n. . . . Q . . . \n. Q . . . . . . \n. . . . . . . Q \nQ . . . . . . . \n. . . Q . . . . \n. . . . . . Q . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . . Q . . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \n. . . . . . Q . \n\n. . . . Q . . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . . Q . . . . \n\n. . . . Q . . . \n. . Q . . . . . \n. . . . . . . Q \n. . . Q . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . . . Q . . \n. Q . . . . . . \n\n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . . Q . . . . \n. Q . . . . . . \n\n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . Q . . . . . \n\n. . . . Q . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . Q . . . . \n. . . . . . . Q \nQ . . . . . . . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . . Q . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . Q . . \n. . Q . . . . . \nQ . . . . . . . \n. . . Q . . . . \n. . . . . . . Q \n\n. . . . Q . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . Q . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . Q . . . . \n\n. . . . Q . . . \n. . . . . . Q . \n. . . Q . . . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. Q . . . . . . \n\n. . . . Q . . . \n. . . . . . . Q \n. . . Q . . . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . . . Q . \n\n. . . . Q . . . \n. . . . . . . Q \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . Q . . \n. . Q . . . . . \n\n. . . . . Q . . \nQ . . . . . . . \n. . . . Q . . . \n. Q . . . . . . \n. . . . . . . Q \n. . Q . . . . . \n. . . . . . Q . \n. . . Q . . . . \n\n. . . . . Q . . \n. Q . . . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n. . . . Q . . . \n. . . . . . . Q \n. . . Q . . . . \n\n. . . . . Q . . \n. Q . . . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . Q . . . . \n. . . . . . . Q \n. . . . Q . . . \n. . Q . . . . . \n\n. . . . . Q . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \n\n. . . . . Q . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n\n. . . . . Q . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . . Q . . . \n. Q . . . . . . \n. . . Q . . . . \n. . . . . . Q . \n\n. . . . . Q . . \n. . Q . . . . . \n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n\n. . . . . Q . . \n. . Q . . . . . \n. . . . Q . . . \n. . . . . . . Q \nQ . . . . . . . \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . Q . \n\n. . . . . Q . . \n. . Q . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . Q . . . . \n. . . . . . . Q \nQ . . . . . . . \n. . . . Q . . . \n\n. . . . . Q . . \n. . Q . . . . . \n. . . . . . Q . \n. Q . . . . . . \n. . . . . . . Q \n. . . . Q . . . \nQ . . . . . . . \n. . . Q . . . . \n\n. . . . . Q . . \n. . Q . . . . . \n. . . . . . Q . \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . Q . . . \n\n. . . . . Q . . \n. . . Q . . . . \nQ . . . . . . . \n. . . . Q . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . . . Q . \n. . Q . . . . . \n\n. . . . . Q . . \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . Q . . . \n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n\n. . . . . Q . . \n. . . Q . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n. . . . Q . . . \n. Q . . . . . . \n. . . . . . . Q \n\n. . . . . Q . . \n. . . Q . . . . \n. . . . . . Q . \nQ . . . . . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . Q . . . \n. . Q . . . . . \n\n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n. . Q . . . . . \n\n. . . . . . Q . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . . . Q \n. . . . . Q . . \n. . . Q . . . . \n. Q . . . . . . \n. . . . Q . . . \n\n. . . . . . Q . \n. Q . . . . . . \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . . Q \n. . . . Q . . . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . . . . Q . \n. Q . . . . . . \n. . . . . Q . . \n. . Q . . . . . \nQ . . . . . . . \n. . . Q . . . . \n. . . . . . . Q \n. . . . Q . . . \n\n. . . . . . Q . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. . . . Q . . . \n. Q . . . . . . \n. . . Q . . . . \n\n. . . . . . Q . \n. . Q . . . . . \n. . . . . . . Q \n. Q . . . . . . \n. . . . Q . . . \nQ . . . . . . . \n. . . . . Q . . \n. . . Q . . . . \n\n. . . . . . Q . \n. . . Q . . . . \n. Q . . . . . . \n. . . . Q . . . \n. . . . . . . Q \nQ . . . . . . . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . . . . Q . \n. . . Q . . . . \n. Q . . . . . . \n. . . . . . . Q \n. . . . . Q . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . Q . . . \n\n. . . . . . Q . \n. . . . Q . . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . Q . . \n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \n\n. . . . . . . Q \n. Q . . . . . . \n. . . Q . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n. . Q . . . . . \n. . . . . Q . . \n\n. . . . . . . Q \n. Q . . . . . . \n. . . . Q . . . \n. . Q . . . . . \nQ . . . . . . . \n. . . . . . Q . \n. . . Q . . . . \n. . . . . Q . . \n\n. . . . . . . Q \n. . Q . . . . . \nQ . . . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . Q . . . \n. . . . . . Q . \n. . . Q . . . . \n\n. . . . . . . Q \n. . . Q . . . . \nQ . . . . . . . \n. . Q . . . . . \n. . . . . Q . . \n. Q . . . . . . \n. . . . . . Q . \n. . . . Q . . . \n\nThe total number of solutions are: 92\n",
+      "error": "",
+      "kind": ""
+    },
+    {
       "file": "prime_check.py",
       "ok": true,
       "out": "OK\n",
@@ -64,9 +134,30 @@
       "kind": ""
     },
     {
+      "file": "prime_numbers.py",
+      "ok": true,
+      "out": "Calculate primes up to:\n>> 2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n31\n37\n41\n43\n47\n53\n59\n61\n67\n71\n73\n79\n83\n89\n97\n0\n0\n0\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "quadratic_probing.py",
+      "ok": true,
+      "out": "",
+      "error": "",
+      "kind": ""
+    },
+    {
       "file": "quick_sort.py",
       "ok": true,
       "out": "Enter numbers separated by a comma:\n[1, 2, 5, 7, 9]\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "radix_sort.py",
+      "ok": true,
+      "out": "",
       "error": "",
       "kind": ""
     },
@@ -83,6 +174,13 @@
       "out": "Stack operations using Doubly LinkedList\nstack elements are:\n7->6->5->4->\nTop element is  7\nSize of the stack is  4\nstack elements are:\n5->4->\nstack is empty: False\n",
       "error": "",
       "kind": ""
+    },
+    {
+      "file": "tim_sort.py",
+      "ok": true,
+      "out": "[-18, -4, 0, 3, 5, 5, 7, 9, 10, 46, 92, 178]\n",
+      "error": "",
+      "kind": ""
     }
   ],
   "cpp": [
@@ -94,9 +192,30 @@
       "kind": ""
     },
     {
+      "file": "bogo_sort.cpp",
+      "ok": true,
+      "out": "Original Array : \nSorted Array : \nOriginal Array : \nSorted Array : \nOriginal Array : 3 7 10 4 1 \nSorted Array : 1 3 4 7 10 \n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "breadth_first_search.cpp",
+      "ok": false,
+      "out": "",
+      "error": "main.cpp:140: error: 语法错误: 期望类型, 遇到 \"graph\"\n",
+      "kind": "语法错误: 期望类型, 遇到 \"graph\""
+    },
+    {
       "file": "bubble_sort.cpp",
       "ok": true,
       "out": "",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "counting_sort.cpp",
+      "ok": true,
+      "out": "\n\tOrignal Array = 47, 65, 20, 66, 25, 53, 64, 69, 72, 22, 74, 25, 53, 15, 42, 36, 4, 69, 86, 19, \n\t Sorted Array = 4, 15, 19, 20, 22, 25, 25, 36, 42, 47, 53, 53, 64, 65, 66, 69, 69, 72, 74, 86, \n",
       "error": "",
       "kind": ""
     },
@@ -108,11 +227,32 @@
       "kind": ""
     },
     {
+      "file": "gcd.cpp",
+      "ok": true,
+      "out": "gcd of 120,7 is 1\ngcd of -120,10 is Error handling was successful\ngcd of 312,221 is 13\ngcd of 289,204 is 17\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "heap_sort.cpp",
+      "ok": false,
+      "out": "Test 1\n-10  78  -1  -6  7  4  94  5  99  0  \nterminate called after throwing an instance of char const* (swap 目标不可写) v=string [native:swap] [JS@CppInterp.callValue (eval at eval1 (/home/z/my-project/ <- CppInterp.evalCall (eval at eval1 (/home/z/my-project/d <- async CppInterp.exec (eval at eval1 (/home/z/my-project <- async CppInterp.exec (eval at eval1 (/home/z/my-project <- async CppInterp.exec (eval at eval1 (/home/z/my-project]\n",
+      "error": "",
+      "kind": ""
+    },
+    {
       "file": "insertion_sort.cpp",
       "ok": true,
       "out": "Test 1... passed\nTest 2... passed\nTest 3... passed\nTest 4... passed\nTest 5... passed\nTest 6... passed\nEnter the length of your array (0 to exit): ",
       "error": "",
       "kind": ""
+    },
+    {
+      "file": "kruskal.cpp",
+      "ok": false,
+      "out": "\nTest Case 1 :\n",
+      "error": "main.cpp: error: ': N' was not declared in this scope\n",
+      "kind": "main.cpp: error: ': N' was not declared in this scope"
     },
     {
       "file": "merge_sort.cpp",
@@ -122,9 +262,37 @@
       "kind": ""
     },
     {
+      "file": "numeric_string_sort.cpp",
+      "ok": true,
+      "out": "Enter number of elements to be sorted Numerically\nEnter the string of Numbers\nElements sorted normally \n\nElements sorted Numerically \n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "pancake_sort.cpp",
+      "ok": false,
+      "out": "\nTest 1- as std::vector<int>...terminate called after throwing an instance of nullptr v=undef [native:assert] [JS@CppInterp.callValue (eval at eval1 (/home/z/my-project/ <- CppInterp.evalCall (eval at eval1 (/home/z/my-project/d <- async CppInterp.exec (eval at eval1 (/home/z/my-project <- async CppInterp.callValue (eval at eval1 (/home/z/my-pr <- async CppInterp.exec (eval at eval1 (/home/z/my-project]\n",
+      "error": "",
+      "kind": ""
+    },
+    {
       "file": "quick_sort.cpp",
       "ok": true,
       "out": "\tAvailable modes\t\n\n1. Self-tests mode\n2. Interactive mode\nChoose a mode: \n\n1st test: passed!\n2nd test: passed!\n3rd test: passed!\n4th test: passed!\n\n\tPrinting all sorted arrays:\t\n1st array:\n\n\n2nd array:\n\n\n3rd array:\n\n\nStart: 4th array:\n\n\n\nEnd: 4th array.\n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "radix_sort.cpp",
+      "ok": true,
+      "out": "2 24 45 66 75 90 170 802 \n",
+      "error": "",
+      "kind": ""
+    },
+    {
+      "file": "strand_sort.cpp",
+      "ok": true,
+      "out": "Before: -333 525 1 0 94 52 33 \nAfter: -333 0 1 33 52 94 525 ",
       "error": "",
       "kind": ""
     }
