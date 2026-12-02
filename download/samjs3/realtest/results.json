@@ -45,7 +45,7 @@
     {
       "file": "fibonacci.py",
       "ok": true,
-      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 1.0002 ms\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.9998 ms\nfib_recursive_cached runtime: 1.0002 ms\nfib_recursive runtime: 16.8830 s\nfib_matrix_np runtime: 0.0000 µs\n",
+      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 17.0810 s\nfib_matrix_np runtime: 999.9275 µs\n",
       "error": "",
       "kind": ""
     },
@@ -194,16 +194,16 @@
     {
       "file": "bogo_sort.cpp",
       "ok": true,
-      "out": "Original Array : \nSorted Array : \nOriginal Array : \nSorted Array : \nOriginal Array : 3 7 10 4 1 \nSorted Array : 1 3 4 7 10 \n",
+      "out": "Original Array : 58 40 36 48 44 \nSorted Array : 36 40 44 48 58 \nOriginal Array : 24 20 96 40 84 \nSorted Array : 20 24 40 84 96 \nOriginal Array : 3 7 10 4 1 \nSorted Array : 1 3 4 7 10 \n",
       "error": "",
       "kind": ""
     },
     {
       "file": "breadth_first_search.cpp",
-      "ok": false,
-      "out": "",
-      "error": "main.cpp:140: error: 语法错误: 期望类型, 遇到 \"graph\"\n",
-      "kind": "语法错误: 期望类型, 遇到 \"graph\""
+      "ok": true,
+      "out": "Test 1 Passed...\nTest 2 Passed...\nTest 3 Passed...\nEnter the number of edges: Enter space-separated pairs of vertices that form edges: \n",
+      "error": "",
+      "kind": ""
     },
     {
       "file": "bubble_sort.cpp",
@@ -235,8 +235,8 @@
     },
     {
       "file": "heap_sort.cpp",
-      "ok": false,
-      "out": "Test 1\n-10  78  -1  -6  7  4  94  5  99  0  \nterminate called after throwing an instance of char const* (swap 目标不可写) v=string [native:swap] [JS@CppInterp.callValue (eval at eval1 (/home/z/my-project/ <- CppInterp.evalCall (eval at eval1 (/home/z/my-project/d <- async CppInterp.exec (eval at eval1 (/home/z/my-project <- async CppInterp.exec (eval at eval1 (/home/z/my-project <- async CppInterp.exec (eval at eval1 (/home/z/my-project]\n",
+      "ok": true,
+      "out": "Test 1\n-10  78  -1  -6  7  4  94  5  99  0  \n-10  -6  -1  0  4  5  7  78  94  99  \nTest 1 Passed\n========================\nTest 2\n4.5  -3.6  7.6  0  12.9  \n-3.6  0  4.5  7.6  12.9  \nTest 2 passed\n",
       "error": "",
       "kind": ""
     },
@@ -249,10 +249,10 @@
     },
     {
       "file": "kruskal.cpp",
-      "ok": false,
-      "out": "\nTest Case 1 :\n",
-      "error": "main.cpp: error: ': N' was not declared in this scope\n",
-      "kind": "main.cpp: error: ': N' was not declared in this scope"
+      "ok": true,
+      "out": "\nTest Case 1 :\n0  -  2\t1\n1  -  2\t3\n2  -  0\t1\n3  -  0\t4\n4  -  2\t1\n5  -  3\t7\n\nTest Case 2 :\n0  -  1\t2.5\n1  -  0\t2.5\n2  -  1\t3.2\n\nTest Case 3 :\n0  -  4\t3.3\n1  -  2\t8.1\n2  -  4\t7.8\n3  -  0\t6.7\n4  -  0\t3.3\n\nTest Case 4 :\n0  -  1\t-2\n1  -  0\t-2\n2  -  1\t3\n\nTest Case 5 :\n0  -  1\t1\n1  -  2\t4\n2  -  1\t4\n\nTest Case 6 :\n0  -  0\t0\n1  -  0\t2147483647\n2  -  0\t2147483647\n3  -  0\t2147483647\n\nTest Case 7:\n0  -  1\t2\n1  -  0\t2\n2  -  1\t3\n3  -  2\t4\n\nTest Case 8:\n0  -  1\t3\n1  -  2\t2\n2  -  3\t1\n3  -  0\t2147483647\n\nTest Case 9:\n\nWrong input passed. Provided array has dimensions 4x3. Please provide a square matrix.\n\nTest Case 10:\n0  -  1\t5\n1  -  0\t5\n2  -  0\t5\n3  -  0\t5\n4  -  0\t5\n\nTest Case 11 :\n0  -  1\t5\n1  -  2\t2\n2  -  1\t2\n3  -  2\t6\n\nAll tests have successfully passed!\n",
+      "error": "",
+      "kind": ""
     },
     {
       "file": "merge_sort.cpp",
@@ -270,8 +270,8 @@
     },
     {
       "file": "pancake_sort.cpp",
-      "ok": false,
-      "out": "\nTest 1- as std::vector<int>...terminate called after throwing an instance of nullptr v=undef [native:assert] [JS@CppInterp.callValue (eval at eval1 (/home/z/my-project/ <- CppInterp.evalCall (eval at eval1 (/home/z/my-project/d <- async CppInterp.exec (eval at eval1 (/home/z/my-project <- async CppInterp.callValue (eval at eval1 (/home/z/my-pr <- async CppInterp.exec (eval at eval1 (/home/z/my-project]\n",
+      "ok": true,
+      "out": "\nTest 1- as std::vector<int>...Passed\n6 ,7 ,10 ,11 ,12 ,20 ,23 ,\n\nTest 2- as std::vector<double>...Passed\n1.2, 3.9, 10.62, 23.56, 61.77, 79.6, 111.484, 200.78, \n\nTest 3- as std::vector<float>...Passed\n6.56, 9.6, 12.62, 19.27, 68.87, 200.78, 768.484, \n",
       "error": "",
       "kind": ""
     },
