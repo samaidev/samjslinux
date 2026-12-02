@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="SamJS Linux v2 - 浏览器里的 Linux 终端: python3(Pyodide/CPython WASM) / go(官方编译服务) / g++(godbolt 真 g++) 真实编译运行, 离线回退内置模拟, 单文件">
+<title>SamJS Linux v2 — 真实 Py/Go/C++ 编译运行 + 模拟终端</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%}
+body{
+  display:flex;flex-direction:column;height:100dvh;overflow:hidden;
+  background:#0b0f0d;color:#d7dad2;
+  font-family:ui-monospace,"SFMono-Regular","SF Mono",Menlo,Consolas,"Liberation Mono","Courier New",monospace;
+  font-size:clamp(11px,2.7vw,14px);line-height:1.45;
+}
+header{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  background:#0f3d2e;color:#fff;padding:6px 10px;
+}
+#logo{font-weight:700;letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#logo small{font-weight:400;opacity:.8;margin-left:6px}
+.hdr-btns{display:flex;gap:6px;flex:0 0 auto}
+button{
+  background:#16302a;color:#e6e9e4;border:1px solid #2e5548;border-radius:4px;
+  padding:4px 9px;font:inherit;font-size:.88em;cursor:pointer;white-space:nowrap;
+}
+button:hover{background:#1e4238}
+button:active{transform:translateY(1px)}
+.hdr-link{
+  background:#16302a;color:#e6e9e4;border:1px solid #2e5548;border-radius:4px;
+  padding:4px 9px;font:inherit;font-size:.88em;text-decoration:none;white-space:nowrap;
+}
+.hdr-link:hover{background:#1e4238}
+#termwrap{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:8px 10px 4px;-webkit-overflow-scrolling:touch;cursor:text}
+#out{white-space:pre-wrap;word-break:break-all}
+#inline{white-space:pre-wrap;word-break:break-all;min-height:1.45em}
+#inline .cur{
+  display:inline-block;width:.62em;height:1.15em;background:#35bf5c;color:#0b0f0d;
+  vertical-align:text-bottom;animation:blink 1.1s steps(1) infinite;
+}
+@keyframes blink{50%{opacity:.15}}
+#toolbar{
+  flex:0 0 auto;display:flex;gap:6px;align-items:stretch;overflow-x:auto;
+  background:#101a16;border-top:1px solid #1d3329;padding:6px 8px;
+  -webkit-overflow-scrolling:touch;scrollbar-width:none;
+}
+#toolbar::-webkit-scrollbar{display:none}
+#toolbar button{flex:0 0 auto;min-width:42px;padding:7px 10px;font-size:.92em}
+#toolbar .sep{flex:0 0 auto;align-self:center;color:#3f5a4e;padding:0 1px}
+#kb{position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;border:0}
+#editor{position:fixed;inset:0;background:#0b0f0d;display:flex;flex-direction:column;z-index:50}
+#editor[hidden]{display:none}
+#ed-head{flex:0 0 auto;padding:6px 10px;background:#0f3d2e;color:#fff;white-space:pre-wrap;word-break:break-all}
+#ed-ta{
+  flex:1 1 auto;background:#0b0f0d;color:#d7dad2;border:0;outline:0;resize:none;
+  padding:10px;font:inherit;line-height:1.5;white-space:pre;overflow:auto;
+}
+#ed-cm{flex:1 1 auto;overflow:hidden}
+#ed-cm .CodeMirror{height:100%}
+#rt-status{flex:0 0 auto;background:#3a2f10;color:#f2cc60;padding:4px 10px;font-size:.9em}
+#stdin-panel{flex:0 0 auto;background:#101a16;border-top:1px solid #1d3329;padding:6px 10px}
+#stdin-head{color:#9fb3a8;font-size:.85em;margin-bottom:4px}
+#stdin-ta{width:100%;background:#0b0f0d;color:#d7dad2;border:1px solid #2e5548;border-radius:4px;padding:6px;font:inherit;resize:vertical;min-height:44px;max-height:140px}
+.CodeMirror{background:#0b0f0d;color:#d7dad2;font-family:inherit;font-size:inherit;line-height:1.5}
+.CodeMirror-gutters{background:#101a16;border-right:1px solid #1d3329}
+.CodeMirror-linenumber{color:#3f5a4e}
+.CodeMirror-cursor{border-left:1px solid #d7dad2}
+.CodeMirror-selected{background:#1e4238}
+#ed-foot{flex:0 0 auto;padding:6px 10px;background:#101a16;border-top:1px solid #1d3329;color:#9fb3a8;display:flex;gap:8px;align-items:center}
+#ed-hint{flex:1 1 auto;white-space:pre-wrap;word-break:break-all}
+.fg-black{color:#6e7681}.fg-red{color:#e05555}.fg-green{color:#4fc46a}.fg-yellow{color:#d9c56a}
+.fg-blue{color:#639ce6}.fg-magenta{color:#c678dd}.fg-cyan{color:#56c8d8}.fg-white{color:#e8eae3}
+.fg-bblack{color:#8b949e}.fg-bred{color:#ff7b72}.fg-bgreen{color:#7ee787}.fg-byellow{color:#f2cc60}
+.fg-bblue{color:#79b8ff}.fg-bmagenta{color:#d2a8ff}.fg-bcyan{color:#7ce0e8}.fg-bwhite{color:#ffffff}
+.b{font-weight:700}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-thumb{background:#28413a;border-radius:4px}
+::-webkit-scrollbar-track{background:transparent}
+@media (max-width:520px){
+  header .btn-label{display:none}
+  #termwrap{padding:6px 8px 2px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div id="logo">&#9626; SamJS Linux <small id="hdr-sub">samsh &middot; 假模拟内核</small></div>
+  <div class="hdr-btns">
+    <button id="btn-help" title="查看帮助"><span class="btn-label">帮助 </span>?</button>
+    <button id="btn-reset" title="恢复出厂文件系统"><span class="btn-label">重置 </span>&#10227;</button>
+    <a class="hdr-link" href="https://github.com/samaidev/samjslinux" target="_blank" rel="noopener" title="GitHub 仓库: samaidev/samjslinux"><span class="btn-label">GitHub </span>&#8599;</a>
+  </div>
+</header>
+<main id="termwrap"><div id="out"></div><div id="inline"></div></main>
+<div id="rt-status" hidden></div>
+<div id="stdin-panel" hidden>
+  <div id="stdin-head">程序标准输入 stdin — input() / cin &gt;&gt; 从这里逐行读取 (运行前先填好)</div>
+  <textarea id="stdin-ta" rows="3" spellcheck="false" placeholder="示例:&#10;42&#10;hello world"></textarea>
+</div>
+<div id="toolbar"></div>
+<input id="kb" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="终端输入">
+<div id="editor" hidden>
+  <div id="ed-head"></div>
+  <textarea id="ed-ta" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <div id="ed-cm" style="display:none"></div>
+  <div id="ed-foot">
+    <span id="ed-hint">编辑器 · 修改后点保存即可在终端运行</span>
+    <button id="ed-save">保存并退出</button>
+    <button id="ed-cancel">取消</button>
+  </div>
+</div>
+<script>
+'use strict';
+/* ============================================================
+ * SamJS Linux v2 — 浏览器里的 Linux 终端 + 真实编译运行
+ * 单文件 · localStorage 持久化
+ * python3 = Pyodide (CPython WASM) · go = 官方编译服务 · g++ = godbolt 真 g++
+ * 运行在 Web Worker (可 ■停止); 运行时不可用时回退内置模拟解释器
+ * 开源仓库: https://github.com/samaidev/samjslinux
+ * ============================================================ */
+const SAM_VERSION = '2.0.0';
+const LS_FS = 'samjs.fs.v1';
+const LS_HIST = 'samjs.hist.v1';
+
+/* ---------------- ANSI 与渲染工具 ---------------- */
+const A = {
+  R:'\x1b[0m', red:'\x1b[31m', green:'\x1b[32m', yellow:'\x1b[33m', blue:'\x1b[34m',
+  magenta:'\x1b[35m', cyan:'\x1b[36m', white:'\x1b[37m', gray:'\x1b[90m',
+  bred:'\x1b[1;31m', bgreen:'\x1b[1;32m', byellow:'\x1b[1;33m', bblue:'\x1b[1;34m',
+  bcyan:'\x1b[1;36m', bwhite:'\x1b[1;37m'
+};
+const ANSI_CLS = {
+  '1':'b','30':'fg-black','31':'fg-red','32':'fg-green','33':'fg-yellow','34':'fg-blue',
+  '35':'fg-magenta','36':'fg-cyan','37':'fg-white','90':'fg-bblack','91':'fg-bred',
+  '92':'fg-bgreen','93':'fg-byellow','94':'fg-bblue','95':'fg-bmagenta','96':'fg-bcyan','97':'fg-bwhite'
+};
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function stripAnsi(s){return String(s).replace(/\x1b\[[0-9;]*[A-Za-z]/g,'');}
+let ansiState = {};
+function ansi2html(s){
+  let out = '', i = 0;
+  while(i < s.length){
+    const ch = s[i];
+    if(ch === '\x1b' && s[i+1] === '['){
+      const m = /^\x1b\[([0-9;]*)m/.exec(s.slice(i));
+      if(m){
+        if(m[1] === '' || m[1] === '0'){ ansiState = {}; }
+        else for(const code of m[1].split(';')){
+          if(code === '1') ansiState.bold = true;
+          else if(code === '39') delete ansiState.fg;
+          else if(ANSI_CLS[code]) ansiState.fg = code;
+        }
+        i += m[0].length; continue;
+      }
+      const m2 = /^\x1b\[[0-9;]*[A-Za-z]/.exec(s.slice(i));
+      if(m2){ i += m2[0].length; continue; }
+    }
+    out += ch; i++;
+  }
+  if(!out) return '';
+  const cls = [];
+  if(ansiState.bold) cls.push('b');
+  if(ansiState.fg) cls.push(ANSI_CLS[ansiState.fg]);
+  return cls.length ? '<span class="'+cls.join(' ')+'">'+esc(out)+'</span>' : esc(out);
+}
+
+/* ---------------- 虚拟文件系统 ---------------- */
+const D = (c={}, m=0o755) => {
+  const o = {t:'d', c:{}, m};
+  for(const k of Object.keys(c)){
+    const v = c[k];
+    o.c[k] = (typeof v === 'string') ? F(v) : v;
+  }
+  return o;
+};
+const F = (d='', m=0o644) => ({t:'f', d:String(d), m});
+const FS = {
+  root: null,
+  norm(p, cwd){
+    if(p === undefined || p === null) p = cwd;
+    p = String(p);
+    if(p === '~' || p.startsWith('~/')) p = S.env.HOME + p.slice(1);
+    if(p[0] !== '/') p = (cwd || S.cwd).replace(/\/+$/,'') + '/' + p;
+    const out = [];
+    for(const seg of p.split('/')){
+      if(!seg || seg === '.') continue;
+      if(seg === '..'){ out.pop(); continue; }
+      out.push(seg);
+    }
+    return '/'+out.join('/');
+  },
+  lk(np){
+    if(np === '/') return this.root;
+    let n = this.root;
+    for(const seg of np.slice(1).split('/')){
+      if(!n || n.t !== 'd') return undefined;
+      n = n.c[seg];
+    }
+    return n;
+  },
+  lookup(p, cwd){ return this.lk(this.norm(p, cwd)); },
+  parentOf(np){
+    const i = np.lastIndexOf('/');
+    const dp = i <= 0 ? '/' : np.slice(0, i);
+    return {dir: this.lk(dp), name: np.slice(i+1), dirPath: dp};
+  },
+  read(p, cwd){ const n = this.lookup(p, cwd); return n && n.t === 'f' ? n.d : null; },
+  write(p, data, cwd){
+    const np = this.norm(p, cwd);
+    const {dir, name} = this.parentOf(np);
+    if(!dir || !name) return false;
+    const ex = dir.c[name];
+    if(ex && ex.t === 'd') return false;
+    dir.c[name] = F(data, ex ? ex.m : 0o644);
+    this.save();
+    return true;
+  },
+  writeExec(p, lang, srcAbs, cwd){
+    const np = this.norm(p, cwd);
+    const {dir, name} = this.parentOf(np);
+    if(!dir || !name) return false;
+    dir.c[name] = {t:'f', d:'', m:0o755, x:{lang, src:srcAbs}};
+    this.save();
+    return true;
+  },
+  append(p, data, cwd){
+    const np = this.norm(p, cwd);
+    const n = this.lookup(np);
+    if(n && n.t === 'f'){ n.d += String(data); this.save(); return true; }
+    return this.write(np, data, cwd);
+  },
+  mkdir(p, cwd, rec){
+    const np = this.norm(p, cwd);
+    const parts = np.slice(1).split('/').filter(Boolean);
+    let n = this.root;
+    for(let i=0; i<parts.length; i++){
+      const seg = parts[i];
+      if(!n.c[seg]){
+        if(!rec && i < parts.length-1) return false;
+        n.c[seg] = D();
+      }
+      n = n.c[seg];
+      if(n.t !== 'd') return false;
+    }
+    this.save();
+    return true;
+  },
+  unlink(p, cwd, rec){
+    const np = this.norm(p, cwd);
+    if(np === '/') return false;
+    const {dir, name} = this.parentOf(np);
+    if(!dir || !(name in dir.c)) return false;
+    const n = dir.c[name];
+    if(n.t === 'd' && Object.keys(n.c).length && !rec) return false;
+    delete dir.c[name];
+    this.save();
+    return true;
+  },
+  exists(p, cwd){ return !!this.lookup(p, cwd); },
+  isDir(p, cwd){ const n = this.lookup(p, cwd); return !!n && n.t === 'd'; },
+  readdir(p, cwd){
+    const n = this.lookup(p, cwd);
+    return n && n.t === 'd' ? Object.keys(n.c) : null;
+  },
+  serialize(){ return JSON.stringify(this.root); },
+  load(j){
+    try{
+      const r = JSON.parse(j);
+      if(r && r.t === 'd'){ this.root = r; return true; }
+    }catch(e){}
+    return false;
+  },
+  save(){
+    try{ if(typeof localStorage !== 'undefined') localStorage.setItem(LS_FS, this.serialize()); }catch(e){}
+  }
+};

@@ -1,0 +1,4816 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="SamJS Linux v2 - 浏览器里的 Linux 终端: python3(Pyodide/CPython WASM) / go(官方编译服务) / g++(godbolt 真 g++) 真实编译运行, 离线回退内置模拟, 单文件">
+<title>SamJS Linux v2 — 真实 Py/Go/C++ 编译运行 + 模拟终端</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;height:100%}
+body{
+  display:flex;flex-direction:column;height:100dvh;overflow:hidden;
+  background:#0b0f0d;color:#d7dad2;
+  font-family:ui-monospace,"SFMono-Regular","SF Mono",Menlo,Consolas,"Liberation Mono","Courier New",monospace;
+  font-size:clamp(11px,2.7vw,14px);line-height:1.45;
+}
+header{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  background:#0f3d2e;color:#fff;padding:6px 10px;
+}
+#logo{font-weight:700;letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#logo small{font-weight:400;opacity:.8;margin-left:6px}
+.hdr-btns{display:flex;gap:6px;flex:0 0 auto}
+button{
+  background:#16302a;color:#e6e9e4;border:1px solid #2e5548;border-radius:4px;
+  padding:4px 9px;font:inherit;font-size:.88em;cursor:pointer;white-space:nowrap;
+}
+button:hover{background:#1e4238}
+button:active{transform:translateY(1px)}
+.hdr-link{
+  background:#16302a;color:#e6e9e4;border:1px solid #2e5548;border-radius:4px;
+  padding:4px 9px;font:inherit;font-size:.88em;text-decoration:none;white-space:nowrap;
+}
+.hdr-link:hover{background:#1e4238}
+#termwrap{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:8px 10px 4px;-webkit-overflow-scrolling:touch;cursor:text}
+#out{white-space:pre-wrap;word-break:break-all}
+#inline{white-space:pre-wrap;word-break:break-all;min-height:1.45em}
+#inline .cur{
+  display:inline-block;width:.62em;height:1.15em;background:#35bf5c;color:#0b0f0d;
+  vertical-align:text-bottom;animation:blink 1.1s steps(1) infinite;
+}
+@keyframes blink{50%{opacity:.15}}
+#toolbar{
+  flex:0 0 auto;display:flex;gap:6px;align-items:stretch;overflow-x:auto;
+  background:#101a16;border-top:1px solid #1d3329;padding:6px 8px;
+  -webkit-overflow-scrolling:touch;scrollbar-width:none;
+}
+#toolbar::-webkit-scrollbar{display:none}
+#toolbar button{flex:0 0 auto;min-width:42px;padding:7px 10px;font-size:.92em}
+#toolbar .sep{flex:0 0 auto;align-self:center;color:#3f5a4e;padding:0 1px}
+#kb{position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;border:0}
+#editor{position:fixed;inset:0;background:#0b0f0d;display:flex;flex-direction:column;z-index:50}
+#editor[hidden]{display:none}
+#ed-head{flex:0 0 auto;padding:6px 10px;background:#0f3d2e;color:#fff;white-space:pre-wrap;word-break:break-all}
+#ed-ta{
+  flex:1 1 auto;background:#0b0f0d;color:#d7dad2;border:0;outline:0;resize:none;
+  padding:10px;font:inherit;line-height:1.5;white-space:pre;overflow:auto;
+}
+#ed-cm{flex:1 1 auto;overflow:hidden}
+#ed-cm .CodeMirror{height:100%}
+#rt-status{flex:0 0 auto;background:#3a2f10;color:#f2cc60;padding:4px 10px;font-size:.9em}
+#stdin-panel{flex:0 0 auto;background:#101a16;border-top:1px solid #1d3329;padding:6px 10px}
+#stdin-head{color:#9fb3a8;font-size:.85em;margin-bottom:4px}
+#stdin-ta{width:100%;background:#0b0f0d;color:#d7dad2;border:1px solid #2e5548;border-radius:4px;padding:6px;font:inherit;resize:vertical;min-height:44px;max-height:140px}
+.CodeMirror{background:#0b0f0d;color:#d7dad2;font-family:inherit;font-size:inherit;line-height:1.5}
+.CodeMirror-gutters{background:#101a16;border-right:1px solid #1d3329}
+.CodeMirror-linenumber{color:#3f5a4e}
+.CodeMirror-cursor{border-left:1px solid #d7dad2}
+.CodeMirror-selected{background:#1e4238}
+#ed-foot{flex:0 0 auto;padding:6px 10px;background:#101a16;border-top:1px solid #1d3329;color:#9fb3a8;display:flex;gap:8px;align-items:center}
+#ed-hint{flex:1 1 auto;white-space:pre-wrap;word-break:break-all}
+.fg-black{color:#6e7681}.fg-red{color:#e05555}.fg-green{color:#4fc46a}.fg-yellow{color:#d9c56a}
+.fg-blue{color:#639ce6}.fg-magenta{color:#c678dd}.fg-cyan{color:#56c8d8}.fg-white{color:#e8eae3}
+.fg-bblack{color:#8b949e}.fg-bred{color:#ff7b72}.fg-bgreen{color:#7ee787}.fg-byellow{color:#f2cc60}
+.fg-bblue{color:#79b8ff}.fg-bmagenta{color:#d2a8ff}.fg-bcyan{color:#7ce0e8}.fg-bwhite{color:#ffffff}
+.b{font-weight:700}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-thumb{background:#28413a;border-radius:4px}
+::-webkit-scrollbar-track{background:transparent}
+@media (max-width:520px){
+  header .btn-label{display:none}
+  #termwrap{padding:6px 8px 2px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div id="logo">&#9626; SamJS Linux <small id="hdr-sub">samsh &middot; 假模拟内核</small></div>
+  <div class="hdr-btns">
+    <button id="btn-help" title="查看帮助"><span class="btn-label">帮助 </span>?</button>
+    <button id="btn-reset" title="恢复出厂文件系统"><span class="btn-label">重置 </span>&#10227;</button>
+    <a class="hdr-link" href="https://github.com/samaidev/samjslinux" target="_blank" rel="noopener" title="GitHub 仓库: samaidev/samjslinux"><span class="btn-label">GitHub </span>&#8599;</a>
+  </div>
+</header>
+<main id="termwrap"><div id="out"></div><div id="inline"></div></main>
+<div id="rt-status" hidden></div>
+<div id="stdin-panel" hidden>
+  <div id="stdin-head">程序标准输入 stdin — input() / cin &gt;&gt; 从这里逐行读取 (运行前先填好)</div>
+  <textarea id="stdin-ta" rows="3" spellcheck="false" placeholder="示例:&#10;42&#10;hello world"></textarea>
+</div>
+<div id="toolbar"></div>
+<input id="kb" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="终端输入">
+<div id="editor" hidden>
+  <div id="ed-head"></div>
+  <textarea id="ed-ta" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <div id="ed-cm" style="display:none"></div>
+  <div id="ed-foot">
+    <span id="ed-hint">编辑器 · 修改后点保存即可在终端运行</span>
+    <button id="ed-save">保存并退出</button>
+    <button id="ed-cancel">取消</button>
+  </div>
+</div>
+<script>
+'use strict';
+/* ============================================================
+ * SamJS Linux v2 — 浏览器里的 Linux 终端 + 真实编译运行
+ * 单文件 · localStorage 持久化
+ * python3 = Pyodide (CPython WASM) · go = 官方编译服务 · g++ = godbolt 真 g++
+ * 运行在 Web Worker (可 ■停止); 运行时不可用时回退内置模拟解释器
+ * 开源仓库: https://github.com/samaidev/samjslinux
+ * ============================================================ */
+const SAM_VERSION = '2.0.0';
+const LS_FS = 'samjs.fs.v1';
+const LS_HIST = 'samjs.hist.v1';
+
+/* ---------------- ANSI 与渲染工具 ---------------- */
+const A = {
+  R:'\x1b[0m', red:'\x1b[31m', green:'\x1b[32m', yellow:'\x1b[33m', blue:'\x1b[34m',
+  magenta:'\x1b[35m', cyan:'\x1b[36m', white:'\x1b[37m', gray:'\x1b[90m',
+  bred:'\x1b[1;31m', bgreen:'\x1b[1;32m', byellow:'\x1b[1;33m', bblue:'\x1b[1;34m',
+  bcyan:'\x1b[1;36m', bwhite:'\x1b[1;37m'
+};
+const ANSI_CLS = {
+  '1':'b','30':'fg-black','31':'fg-red','32':'fg-green','33':'fg-yellow','34':'fg-blue',
+  '35':'fg-magenta','36':'fg-cyan','37':'fg-white','90':'fg-bblack','91':'fg-bred',
+  '92':'fg-bgreen','93':'fg-byellow','94':'fg-bblue','95':'fg-bmagenta','96':'fg-bcyan','97':'fg-bwhite'
+};
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function stripAnsi(s){return String(s).replace(/\x1b\[[0-9;]*[A-Za-z]/g,'');}
+let ansiState = {};
+function ansi2html(s){
+  let out = '', i = 0;
+  while(i < s.length){
+    const ch = s[i];
+    if(ch === '\x1b' && s[i+1] === '['){
+      const m = /^\x1b\[([0-9;]*)m/.exec(s.slice(i));
+      if(m){
+        if(m[1] === '' || m[1] === '0'){ ansiState = {}; }
+        else for(const code of m[1].split(';')){
+          if(code === '1') ansiState.bold = true;
+          else if(code === '39') delete ansiState.fg;
+          else if(ANSI_CLS[code]) ansiState.fg = code;
+        }
+        i += m[0].length; continue;
+      }
+      const m2 = /^\x1b\[[0-9;]*[A-Za-z]/.exec(s.slice(i));
+      if(m2){ i += m2[0].length; continue; }
+    }
+    out += ch; i++;
+  }
+  if(!out) return '';
+  const cls = [];
+  if(ansiState.bold) cls.push('b');
+  if(ansiState.fg) cls.push(ANSI_CLS[ansiState.fg]);
+  return cls.length ? '<span class="'+cls.join(' ')+'">'+esc(out)+'</span>' : esc(out);
+}
+
+/* ---------------- 虚拟文件系统 ---------------- */
+const D = (c={}, m=0o755) => {
+  const o = {t:'d', c:{}, m};
+  for(const k of Object.keys(c)){
+    const v = c[k];
+    o.c[k] = (typeof v === 'string') ? F(v) : v;
+  }
+  return o;
+};
+const F = (d='', m=0o644) => ({t:'f', d:String(d), m});
+const FS = {
+  root: null,
+  norm(p, cwd){
+    if(p === undefined || p === null) p = cwd;
+    p = String(p);
+    if(p === '~' || p.startsWith('~/')) p = S.env.HOME + p.slice(1);
+    if(p[0] !== '/') p = (cwd || S.cwd).replace(/\/+$/,'') + '/' + p;
+    const out = [];
+    for(const seg of p.split('/')){
+      if(!seg || seg === '.') continue;
+      if(seg === '..'){ out.pop(); continue; }
+      out.push(seg);
+    }
+    return '/'+out.join('/');
+  },
+  lk(np){
+    if(np === '/') return this.root;
+    let n = this.root;
+    for(const seg of np.slice(1).split('/')){
+      if(!n || n.t !== 'd') return undefined;
+      n = n.c[seg];
+    }
+    return n;
+  },
+  lookup(p, cwd){ return this.lk(this.norm(p, cwd)); },
+  parentOf(np){
+    const i = np.lastIndexOf('/');
+    const dp = i <= 0 ? '/' : np.slice(0, i);
+    return {dir: this.lk(dp), name: np.slice(i+1), dirPath: dp};
+  },
+  read(p, cwd){ const n = this.lookup(p, cwd); return n && n.t === 'f' ? n.d : null; },
+  write(p, data, cwd){
+    const np = this.norm(p, cwd);
+    const {dir, name} = this.parentOf(np);
+    if(!dir || !name) return false;
+    const ex = dir.c[name];
+    if(ex && ex.t === 'd') return false;
+    dir.c[name] = F(data, ex ? ex.m : 0o644);
+    this.save();
+    return true;
+  },
+  writeExec(p, lang, srcAbs, cwd){
+    const np = this.norm(p, cwd);
+    const {dir, name} = this.parentOf(np);
+    if(!dir || !name) return false;
+    dir.c[name] = {t:'f', d:'', m:0o755, x:{lang, src:srcAbs}};
+    this.save();
+    return true;
+  },
+  append(p, data, cwd){
+    const np = this.norm(p, cwd);
+    const n = this.lookup(np);
+    if(n && n.t === 'f'){ n.d += String(data); this.save(); return true; }
+    return this.write(np, data, cwd);
+  },
+  mkdir(p, cwd, rec){
+    const np = this.norm(p, cwd);
+    const parts = np.slice(1).split('/').filter(Boolean);
+    let n = this.root;
+    for(let i=0; i<parts.length; i++){
+      const seg = parts[i];
+      if(!n.c[seg]){
+        if(!rec && i < parts.length-1) return false;
+        n.c[seg] = D();
+      }
+      n = n.c[seg];
+      if(n.t !== 'd') return false;
+    }
+    this.save();
+    return true;
+  },
+  unlink(p, cwd, rec){
+    const np = this.norm(p, cwd);
+    if(np === '/') return false;
+    const {dir, name} = this.parentOf(np);
+    if(!dir || !(name in dir.c)) return false;
+    const n = dir.c[name];
+    if(n.t === 'd' && Object.keys(n.c).length && !rec) return false;
+    delete dir.c[name];
+    this.save();
+    return true;
+  },
+  exists(p, cwd){ return !!this.lookup(p, cwd); },
+  isDir(p, cwd){ const n = this.lookup(p, cwd); return !!n && n.t === 'd'; },
+  readdir(p, cwd){
+    const n = this.lookup(p, cwd);
+    return n && n.t === 'd' ? Object.keys(n.c) : null;
+  },
+  serialize(){ return JSON.stringify(this.root); },
+  load(j){
+    try{
+      const r = JSON.parse(j);
+      if(r && r.t === 'd'){ this.root = r; return true; }
+    }catch(e){}
+    return false;
+  },
+  save(){
+    try{ if(typeof localStorage !== 'undefined') localStorage.setItem(LS_FS, this.serialize()); }catch(e){}
+  }
+};
+
+/* ---------------- 终端渲染 ---------------- */
+const Term = {
+  ready:false, buf:[],
+  init(){ this.ready = true; this.out = document.getElementById('out'); this.inline = document.getElementById('inline'); this.out.innerHTML = ''; },
+  write(s){
+    s = String(s); this.buf.push(s);
+    if(!this.ready) return;
+    this.out.innerHTML += ansi2html(s);
+    this.scroll();
+  },
+  scroll(){ try{ const w = document.getElementById('termwrap'); w.scrollTop = w.scrollHeight; }catch(e){} },
+  setInline(t){
+    t = String(t); this.buf.push('\x00in:'+t+'\x00');
+    if(this.ready) this.inline.innerHTML = esc(t) + '<span class="cur"></span>';
+  },
+  clearInline(){
+    this.buf.push('\x00in:\x00');
+    if(this.ready) this.inline.innerHTML = '';
+  },
+  clear(){ if(this.ready) this.out.innerHTML = ''; ansiState = {}; this.buf.push('\x00clear\x00'); },
+  dump(){ return this.buf.join(''); },
+  resetBuf(){ this.buf.length = 0; }
+};
+
+/* ---------------- Shell 状态 ---------------- */
+const S = {
+  env:{USER:'sam', HOME:'/root', HOSTNAME:'samjs', SHELL:'/bin/samsh', TERM:'xterm-256color', LANG:'C.UTF-8', PATH:'/usr/local/bin:/usr/bin:/bin'},
+  cwd:'/root', code:0, hist:[], histIdx:-1,
+  chain:Promise.resolve(),
+  repl:null, pySession:null, bootT:Date.now()
+};
+let kbResolve = null, stdinProvider = null;
+function readStdin(){
+  if(stdinProvider) return Promise.resolve(stdinProvider());
+  return new Promise(res => { kbResolve = res; });
+}
+const IO = { w:s=>Term.write(s), e:s=>Term.write(s), readLine:readStdin };
+
+function promptStr(){
+  if(S.repl === 'py') return '>>> ';
+  const home = S.env.HOME, cwd = S.cwd;
+  const p = cwd === home ? '~' : cwd.startsWith(home+'/') ? '~'+cwd.slice(home.length) : cwd;
+  return S.env.USER+'@'+S.env.HOSTNAME+':'+p+'$ ';
+}
+function saveHist(){ try{ if(typeof localStorage !== 'undefined') localStorage.setItem(LS_HIST, JSON.stringify(S.hist.slice(-100))); }catch(e){} }
+
+/* ---------------- 行分词 (引号 / 转义 / && / 重定向符号) ---------------- */
+function shellTokens(line){
+  const toks = []; let cur = '', has = false; let i = 0;
+  while(i < line.length){
+    const c = line[i];
+    if(c === ' ' || c === '\t'){ if(has){ toks.push(cur); cur = ''; has = false; } i++; continue; }
+    if(c === '\\'){ if(i+1 < line.length){ cur += line[i+1]; has = true; i += 2; } else { cur += '\\'; has = true; i++; } continue; }
+    if(c === "'"){ i++; while(i < line.length && line[i] !== "'"){ cur += line[i++]; } i++; has = true; continue; }
+    if(c === '"'){
+      i++;
+      while(i < line.length && line[i] !== '"'){
+        if(line[i] === '\\'){
+          const n = line[i+1];
+          cur += n === 'n' ? '\n' : n === 't' ? '\t' : n === undefined ? '\\' : n;
+          i += 2; continue;
+        }
+        cur += line[i++];
+      }
+      i++; has = true; continue;
+    }
+    if(c === '$'){
+      if(line[i+1] === '?'){ cur += String(S.code); has = true; i += 2; continue; }
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(line.slice(i+1));
+      if(m){ cur += S.env[m[1]] !== undefined ? S.env[m[1]] : ''; has = true; i += 1 + m[0].length; continue; }
+    }
+    if(c === '&' && line[i+1] === '&'){ if(has){ toks.push(cur); cur = ''; has = false; } toks.push('&&'); i += 2; continue; }
+    if(c === '>' || c === '<'){ if(has){ toks.push(cur); cur = ''; has = false; } if(c === '>' && line[i+1] === '>'){ toks.push('>>'); i += 2; } else { toks.push(c); i++; } continue; }
+    if(c === '|'){ if(has){ toks.push(cur); cur = ''; has = false; } toks.push('|'); i++; continue; }
+    cur += c; has = true; i++;
+  }
+  if(has) toks.push(cur);
+  return toks;
+}
+
+const CMDS = {};
+function def(n, d, fn){ CMDS[n] = {d, fn}; }
+function cmdErr(name, e){ return name + ': 内部错误: ' + (e && e.message ? e.message : e) + '\n'; }
+
+async function runLine(line){
+  line = String(line).trim();
+  if(!line) return;
+  if(S.repl === 'py'){ await pyReplLine(line); return; }
+  const toks = shellTokens(line);
+  const parts = [];
+  let cur = [];
+  for(const t of toks){ if(t === '&&'){ parts.push(cur); cur = []; } else cur.push(t); }
+  parts.push(cur);
+  for(const part of parts){
+    const code = await execPart(part);
+    S.code = code;
+    if(code !== 0) break;
+  }
+}
+
+async function execPart(tokens){
+  if(tokens.includes('|')){ Term.write('samsh: 管道 | 在模拟 shell 中暂不支持\n'); return 2; }
+  let redir = null; const args = [];
+  for(let i=0; i<tokens.length; i++){
+    const t = tokens[i];
+    if(t === '>' || t === '>>'){
+      const f = tokens[++i];
+      if(f === undefined || f === '>' || f === '>>' || f === '<'){ Term.write('samsh: syntax error near unexpected token\n'); return 2; }
+      redir = {op:t, file:f}; continue;
+    }
+    if(t === '<'){ Term.write('samsh: 输入重定向 < 在模拟 shell 中暂不支持\n'); return 2; }
+    args.push(t);
+  }
+  if(!args.length) return 0;
+  const name = args[0];
+  const out = [];
+  const io = redir ? {w:s=>out.push(String(s)), e:s=>Term.write(s), readLine:readStdin} : IO;
+  let code;
+  if(name.startsWith('./') || name.startsWith('/')){
+    code = await execBinary(name, args.slice(1), io);
+  } else if(CMDS[name]){
+    try{ code = await CMDS[name].fn(args.slice(1), io) || 0; }
+    catch(e){ io.e(cmdErr(name, e)); code = 1; }
+  } else {
+    io.e('samsh: ' + name + ': 未找到命令 (输入 help 查看可用命令)\n'); code = 127;
+  }
+  if(redir){
+    const data = out.join('');
+    if(redir.op === '>>') FS.append(redir.file, data, S.cwd);
+    else FS.write(redir.file, data, S.cwd);
+  }
+  return code || 0;
+}
+
+async function execBinary(name, args, io){
+  const np = FS.norm(name, S.cwd);
+  const node = FS.lookup(np);
+  if(!node){ io.e('samsh: ' + name + ': 没有那个文件或目录\n'); return 127; }
+  if(node.t === 'd'){ io.e('samsh: ' + name + ': 是一个目录\n'); return 126; }
+  if(!node.x){
+    io.e('samsh: ' + name + ': 无法执行 — 只有 g++ / go build 编译产生的可执行文件可以 ./ 运行\n');
+    return 126;
+  }
+  const src = FS.read(node.x.src);
+  if(src === null){ io.e('samsh: ' + name + ': 源文件 ' + node.x.src + ' 已不存在\n'); return 1; }
+  const base = node.x.src.split('/').pop();
+  if(node.x.lang === 'go' || node.x.lang === 'goreal'){
+    const r = await Runtimes.run('go', {code: src});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+    io.e(A.gray + '[真实 Go 编译服务不可用 (' + r.reason + ') — 回退内置模拟]\n' + A.R);
+    try{
+      const prog = goParse(src);
+      await goRun(prog, io);
+      return 0;
+    }catch(x){
+      if(x && x.__panic){
+        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + node.x.src + ':' + (x.__panic.line || 1) + ' +0x1a\n');
+        return 2;
+      }
+      if(x && x.__goerr){ io.e('# command-line-arguments\n' + base + ':' + x.__goerr.line + ':' + x.__goerr.col + ': ' + x.__goerr.msg + '\n'); return 1; }
+      io.e('go: 内部错误: ' + (x && x.message || x) + '\n');
+      return 1;
+    }
+  }
+  if(node.x.lang === 'cpp' || node.x.lang === 'cppreal'){
+    const r = await Runtimes.run('cpp', {code: src, stdin: getStdinText(), fileName: base});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? (r.code || 0) : 1);
+    io.e(A.gray + '[真实 g++ 服务不可用 (' + r.reason + ') — 回退内置模拟]\n' + A.R);
+    try{
+      const prog = cppParse(src);
+      await cppRun(prog, io);
+      return 0;
+    }catch(x){
+      if(x && x.__cpperr){
+        io.e(base + ': In function \'' + (x.__cpperr.func || '<global>') + '\':\n' + base + ':' + x.__cpperr.line + ':' + x.__cpperr.col + ': error: ' + x.__cpperr.msg + '\ncompilation terminated due to -Wfatal-errors.\n');
+        return 1;
+      }
+      io.e(base + ': 运行错误: ' + (x && x.message || x) + '\n');
+      return 1;
+    }
+  }
+  io.e('samsh: ' + name + ': 未知可执行格式\n');
+  return 126;
+}
+
+function submitLine(v){
+  Term.clearInline();
+  Term.write(promptStr() + v + '\n');
+  if(S.hist[S.hist.length-1] !== v){ S.hist.push(v); saveHist(); }
+  S.histIdx = S.hist.length;
+  S.chain = S.chain.then(() => runLine(v))
+    .catch(e => Term.write('samsh: internal: ' + (e && e.message || e) + '\n'))
+    .then(() => { if(!kbResolve) Term.setInline(promptStr()); });
+}
+
+/* ---------------- 文件 / 目录命令 ---------------- */
+function modeStr(node){
+  const isD = node.t === 'd';
+  const bits = isD ? 0o755 : (node.m || 0o644);
+  let s = isD ? 'd' : (node.x || (bits & 0o111) ? 'x' : '-');
+  for(let i=2; i>=0; i--){
+    const sh = i*3;
+    s += ((bits>>sh)&4 ? 'r':'-') + ((bits>>sh)&2 ? 'w':'-') + ((bits>>sh)&1 ? 'x':'-');
+  }
+  return s;
+}
+function sizeOf(node){ return node.t === 'd' ? 4096 : node.d.length; }
+function nameColor(nm, node){
+  if(node && node.t === 'd') return A.bblue + nm + A.R;
+  if(node && (node.x || ((node.m||0) & 0o111))) return A.bgreen + nm + A.R;
+  if(/\.(py|go)$/.test(nm)) return A.byellow + nm + A.R;
+  if(/\.(cpp|cc|cxx|c)$/.test(nm)) return A.bred + nm + A.R;
+  if(/\.(md|txt)$/.test(nm)) return A.cyan + nm + A.R;
+  return nm;
+}
+def('ls', '列出目录内容: ls [-l] [-a] [路径...]', async (a, io) => {
+  const all = a.includes('-a') || a.includes('--all');
+  const long = a.includes('-l');
+  let paths = a.filter(x => !x.startsWith('-'));
+  if(!paths.length) paths = ['.'];
+  let code = 0;
+  for(const p of paths){
+    const np = FS.norm(p, S.cwd);
+    const n = FS.lookup(np);
+    if(!n){ io.e('ls: ' + p + ': 没有那个文件或目录\n'); code = 1; continue; }
+    if(n.t !== 'd'){ io.w(nameColor(np.split('/').pop(), n) + '\n'); continue; }
+    let names = Object.keys(n.c).sort();
+    if(all) names = ['.','..'].concat(names);
+    if(long){
+      for(const nm of names){
+        const ch = (nm === '.' || nm === '..') ? n : n.c[nm];
+        if(!ch){ io.e('ls: ' + nm + ': 没有那个文件或目录\n'); code = 1; continue; }
+        io.w(modeStr(ch) + '  ' + String(sizeOf(ch)).padStart(6) + '  ' + nameColor(nm, ch) + '\n');
+      }
+    } else {
+      io.w(names.map(nm => nameColor(nm, (nm === '.' || nm === '..') ? n : n.c[nm])).join('  ') + '\n');
+    }
+  }
+  return code;
+});
+def('cd', '切换目录: cd [路径] (cd ~ 回主目录, cd - 不支持)', async (a, io) => {
+  let target = a[0] || '~';
+  const np = FS.norm(target, S.cwd);
+  const n = FS.lookup(np);
+  if(!n || n.t !== 'd'){ io.e('cd: ' + target + ': 没有那个文件或目录\n'); return 1; }
+  S.cwd = np;
+  return 0;
+});
+def('pwd', '显示当前目录', async (a, io) => { io.w(S.cwd + '\n'); return 0; });
+def('cat', '显示文件内容: cat FILE...', async (a, io) => {
+  if(!a.length){ io.e('用法: cat FILE...\n'); return 2; }
+  let code = 0;
+  for(const f of a){
+    const d = FS.read(f, S.cwd);
+    if(d === null){ io.e('cat: ' + f + ': 没有那个文件或目录\n'); code = 1; continue; }
+    io.w(d.endsWith('\n') || d === '' ? d : d + '\n');
+  }
+  return code;
+});
+def('echo', '输出文本: echo 文本 (配合 > 重定向写入文件)', async (a, io) => {
+  const nl = !a.includes('-n');
+  io.w(a.filter(x => x !== '-n').join(' ') + (nl ? '\n' : ''));
+  return 0;
+});
+def('mkdir', '创建目录: mkdir [-p] 目录', async (a, io) => {
+  const rec = a.includes('-p');
+  const dirs = a.filter(x => !x.startsWith('-'));
+  if(!dirs.length){ io.e('用法: mkdir [-p] 目录\n'); return 2; }
+  let code = 0;
+  for(const d of dirs){
+    if(FS.exists(d, S.cwd)){ io.e('mkdir: 无法创建目录 \'' + d + '\': 已存在\n'); code = 1; continue; }
+    if(!FS.mkdir(d, S.cwd, rec)){ io.e('mkdir: 无法创建目录 \'' + d + '\': 路径不存在 (试试 -p)\n'); code = 1; }
+  }
+  return code;
+});
+def('rmdir', '删除空目录: rmdir 目录', async (a, io) => {
+  let code = 0;
+  for(const d of a){
+    if(!FS.isDir(d, S.cwd) || FS.readdir(d, S.cwd).length){ io.e('rmdir: 无法删除 \'' + d + '\': 目录不存在或非空\n'); code = 1; continue; }
+    FS.unlink(d, S.cwd);
+  }
+  return code;
+});
+def('rm', '删除文件/目录: rm [-r] 文件...', async (a, io) => {
+  const rec = a.some(x => /^-(r|rf|fr|R)$/.test(x) || /^-[a-z]*r/i.test(x));
+  const files = a.filter(x => !x.startsWith('-'));
+  if(!files.length){ io.e('用法: rm [-r] 文件...\n'); return 2; }
+  let code = 0;
+  for(const f of files){
+    const np = FS.norm(f, S.cwd);
+    if(np === '/'){ io.e('rm: 拒绝删除 /\n'); code = 1; continue; }
+    if(!FS.exists(np)){ io.e('rm: 无法删除 \'' + f + '\': 没有那个文件或目录\n'); code = 1; continue; }
+    if(FS.isDir(np) && Object.keys(FS.lookup(np).c).length && !rec){
+      io.e('rm: 无法删除 \'' + f + '\': 是非空目录 (试试 rm -r)\n'); code = 1; continue;
+    }
+    FS.unlink(np, S.cwd, true);
+  }
+  return code;
+});
+def('touch', '创建空文件或更新时间戳: touch 文件...', async (a, io) => {
+  let code = 0;
+  for(const f of a){
+    if(!FS.exists(f, S.cwd)){ if(!FS.write(f, '', S.cwd)){ io.e('touch: 无法创建 \'' + f + '\'\n'); code = 1; } }
+  }
+  return code;
+});
+def('cp', '复制: cp 源 目标', async (a, io) => {
+  if(a.length < 2){ io.e('用法: cp 源 目标\n'); return 2; }
+  const src = FS.lookup(a[0], S.cwd);
+  if(!src || src.t !== 'f'){ io.e('cp: 无法读取 \'' + a[0] + '\'\n'); return 1; }
+  let dst = a[1];
+  if(FS.isDir(dst, S.cwd)) dst = FS.norm(dst, S.cwd).replace(/\/$/,'') + '/' + a[0].split('/').pop();
+  FS.write(dst, src.d, S.cwd);
+  return 0;
+});
+def('mv', '移动/重命名: mv 源 目标', async (a, io) => {
+  if(a.length < 2){ io.e('用法: mv 源 目标\n'); return 2; }
+  const sNp = FS.norm(a[0], S.cwd);
+  const src = FS.lookup(sNp);
+  if(!src){ io.e('mv: 无法读取 \'' + a[0] + '\'\n'); return 1; }
+  let dst = a[1];
+  if(FS.isDir(dst, S.cwd)) dst = FS.norm(dst, S.cwd).replace(/\/$/,'') + '/' + a[0].split('/').pop();
+  const {dir, name} = FS.parentOf(FS.norm(dst, S.cwd));
+  if(!dir){ io.e('mv: 目标路径无效\n'); return 1; }
+  const {dir: sdir, name: sname} = FS.parentOf(sNp);
+  delete sdir.c[sname];
+  dir.c[name] = src;
+  FS.save();
+  return 0;
+});
+def('grep', '按行过滤: grep 文本 文件...', async (a, io) => {
+  if(a.length < 2){ io.e('用法: grep 文本 文件...\n'); return 2; }
+  const pat = a[0]; let code = 1;
+  for(const f of a.slice(1)){
+    const d = FS.read(f, S.cwd);
+    if(d === null){ io.e('grep: ' + f + ': 没有那个文件或目录\n'); continue; }
+    let n = 0;
+    for(const ln of d.split('\n')){
+      n++;
+      if(ln.includes(pat)){ io.w((a.slice(1).length > 1 ? f + ':' : '') + n + ': ' + ln + '\n'); code = 0; }
+    }
+  }
+  return code;
+});
+def('wc', '统计行数: wc -l 文件', async (a, io) => {
+  for(const f of a.filter(x => !x.startsWith('-'))){
+    const d = FS.read(f, S.cwd);
+    if(d === null){ io.e('wc: ' + f + ': 没有那个文件或目录\n'); return 1; }
+    io.w(String(d.split('\n').length - (d.endsWith('\n') ? 1 : 0)) + ' ' + f + '\n');
+  }
+  return 0;
+});
+
+/* ---------------- 系统杂项命令 ---------------- */
+def('clear', '清屏', async () => { Term.clear(); return 0; });
+def('whoami', '当前用户', async (a, io) => { io.w(S.env.USER + '\n'); return 0; });
+def('hostname', '主机名', async (a, io) => { io.w(S.env.HOSTNAME + '\n'); return 0; });
+def('uname', '系统信息: uname [-a]', async (a, io) => {
+  if(a.includes('-a')) io.w('SamJS ' + S.env.HOSTNAME + ' 5.0.0-samsh #1 SMP JS/V8 x86_64 GNU/Linux (模拟)\n');
+  else io.w('SamJS\n');
+  return 0;
+});
+def('date', '当前日期时间', async (a, io) => {
+  const d = new Date();
+  io.w(d.toString().replace(/ GMT.*$/, ' (UTC+8 模拟)') + '\n');
+  return 0;
+});
+def('history', '命令历史', async (a, io) => {
+  S.hist.forEach((h, i) => io.w(String(i+1).padStart(4) + '  ' + h + '\n'));
+  return 0;
+});
+def('which', '查找命令: which 命令', async (a, io) => {
+  let code = 0;
+  for(const n of a){
+    if(CMDS[n]) io.w(n + ': 内置模拟命令\n');
+    else if(FS.exists('/bin/' + n) || FS.exists('/usr/bin/' + n)) io.w('/usr/bin/' + n + '\n');
+    else { io.e('which: 没有 ' + n + '\n'); code = 1; }
+  }
+  return code;
+});
+def('exit', '退出 (会话即页面, 刷新或关闭即可)', async (a, io) => {
+  io.w('samsh: 会话即页面 — 刷新或关闭浏览器标签即可"关机"\n');
+  return 0;
+});
+def('logout', '同 exit', async (a, io) => CMDS.exit.fn(a, io));
+def('reset', '恢复出厂文件系统', async (a, io) => {
+  factoryFS();
+  FS.save();
+  io.w(A.bgreen + '已恢复出厂文件系统 (示例代码已还原)' + A.R + '\n');
+  return 0;
+});
+def('help', '显示命令列表', async (a, io) => {
+  io.w(A.bwhite + 'SamJS Linux ' + SAM_VERSION + A.R + ' — 可用命令\n');
+  io.w(A.bcyan + '真实语言运行时 (联网时自动使用, 离线回退内置模拟):' + A.R + '\n');
+  io.w('  python3 FILE.py            真实 CPython (Pyodide WASM) 运行, 支持 pip 包\n');
+  io.w('  python3                    进入 Python REPL (exit() 退出; 行尾 : 续行)\n');
+  io.w('  go run FILE.go             Go 官方编译服务真实编译运行 (play.golang.org)\n');
+  io.w('  go build FILE.go           官方编译检查, 产物 ./名字 真实运行\n');
+  io.w('  g++ FILE.cpp -o NAME       真实 g++ 13.2 编译 (C++20/STL 全支持); ./NAME 真实执行\n');
+  io.w(A.bcyan + '文件 / 目录:' + A.R + '\n');
+  const fileCmds = ['ls','cd','pwd','cat','echo','mkdir','rmdir','rm','touch','cp','mv','grep','wc','nano'];
+  for(const n of fileCmds) io.w('  ' + n.padEnd(10) + CMDS[n].d + '\n');
+  io.w(A.bcyan + '系统 / 其他:' + A.R + '\n');
+  const sysCmds = ['neofetch','uname','whoami','hostname','date','history','which','clear','reset','exit'];
+  for(const n of sysCmds) io.w('  ' + n.padEnd(10) + CMDS[n].d + '\n');
+  io.w(A.gray + '提示: 程序的 input()/cin >> 从工具栏 stdin 面板读取; 死循环可用 ■停止 或 Ctrl+C 中止;\n      文件保存在浏览器 localStorage; 真实运行时首次加载需 10~30 秒 (py/c++), go 每次走官方服务。' + A.R + '\n');
+  return 0;
+});
+def('neofetch', '系统信息展示', async (a, io) => {
+  const up = Math.max(1, Math.floor((Date.now() - S.bootT) / 1000));
+  let agent = 'Web Browser';
+  try{ if(typeof navigator !== 'undefined' && navigator.userAgent) agent = navigator.userAgent.split(')')[0].split('(').pop().slice(0, 28); }catch(e){}
+  const logo = [
+    '      ▄▄▄▄▄▄▄▄▄▄      ',
+    '   ▄██████████████▄   ',
+    '  ██ ▞ SamJS ██       ',
+    '  ██ ▚ Linux ██       ',
+    '   ▀██████████████▀   ',
+    '      ▀▀▀▀▀▀▀▀▀▀      '
+  ];
+  const info = [
+    A.bwhite + 'sam@samjs' + A.R,
+    '─────────────────────',
+    A.bgreen + 'OS' + A.R + ': SamJS Linux ' + SAM_VERSION + ' x86_64 (真实+模拟)',
+    A.bgreen + 'Host' + A.R + ': ' + agent,
+    A.bgreen + 'Kernel' + A.R + ': 5.0.0-samsh (JS 双内核)',
+    A.bgreen + 'Uptime' + A.R + ': ' + up + 's',
+    A.bgreen + 'Shell' + A.R + ': samsh 2.0',
+    A.bgreen + 'CPU' + A.R + ': WASM + JS Engine (真实运行时)',
+    A.bgreen + '语言' + A.R + ': Pyodide(CPython) · Go官方服务 · godbolt(g++)',
+    A.bgreen + '仓库' + A.R + ': github.com/samaidev/samjslinux'
+  ];
+  const rows = Math.max(logo.length, info.length);
+  for(let i=0; i<rows; i++){
+    io.w(A.bgreen + (logo[i] || ' '.repeat(22)) + A.R + '  ' + (info[i] || '') + '\n');
+  }
+  io.w('\n' + ['\x1b[30m','\x1b[31m','\x1b[32m','\x1b[33m','\x1b[34m','\x1b[35m','\x1b[36m','\x1b[37m'].map(c => c + '███').join('') + A.R + '\n');
+  return 0;
+});
+
+/* ---------------- 编辑器 (CodeMirror 高亮, 降级 textarea) ---------------- */
+const Editor = {
+  path: null, cm: null, cmActive: false,
+  async open(p){
+    const np = FS.norm(p, S.cwd);
+    const cur = FS.read(np);
+    if(cur === null && FS.isDir(np)){ Term.write('nano: ' + p + ': 是一个目录\n'); return; }
+    this.path = np;
+    document.getElementById('ed-head').textContent = 'nano — ' + np + (cur === null ? '  [新文件]' : '');
+    const val = cur === null ? '' : cur;
+    document.getElementById('editor').hidden = false;
+    const ok = await ensureCodeMirror();
+    const ta = document.getElementById('ed-ta');
+    const host = document.getElementById('ed-cm');
+    if(ok && window.CodeMirror){
+      ta.style.display = 'none';
+      host.style.display = '';
+      this.cmActive = true;
+      if(this.cm){
+        this.cm.setValue(val);
+        this.cm.setOption('mode', cmModeFor(np));
+        setTimeout(() => { try{ this.cm.refresh(); this.cm.focus(); }catch(e){} }, 30);
+      } else {
+        try{
+          this.cm = CodeMirror(host, {value: val, mode: cmModeFor(np), lineNumbers: true, lineWrapping: true,
+            indentUnit: np.endsWith('.go') || np.endsWith('.py') ? 4 : 4, indentWithTabs: false});
+          this.cm.setSize('100%', '100%');
+          setTimeout(() => { try{ this.cm.refresh(); this.cm.focus(); }catch(e){} }, 30);
+        }catch(e){ this.cm = null; this.cmActive = false; ta.style.display = ''; host.style.display = 'none'; ta.value = val; ta.focus(); }
+      }
+    } else {
+      this.cmActive = false;
+      ta.style.display = '';
+      host.style.display = 'none';
+      ta.value = val;
+      ta.focus();
+    }
+  },
+  value(){
+    if(this.cmActive && this.cm) return this.cm.getValue();
+    return document.getElementById('ed-ta').value;
+  },
+  save(){
+    if(!this.path) return;
+    FS.write(this.path, this.value(), '/');
+    document.getElementById('editor').hidden = true;
+    Term.write(A.bgreen + '[已保存 ' + this.path + ']' + A.R + '\n');
+    this.path = null;
+    document.getElementById('kb').focus();
+  },
+  close(){
+    document.getElementById('editor').hidden = true;
+    this.path = null;
+    Term.write(A.gray + '[编辑已取消]' + A.R + '\n');
+    document.getElementById('kb').focus();
+  }
+};
+def('nano', '编辑文件: nano 文件 (代码高亮编辑器, vi/vim/edit 等价)', async (a, io) => {
+  if(!a.length){ io.e('用法: nano 文件\n'); return 2; }
+  if(typeof document === 'undefined' || !Term.ready){ io.e('nano: 需要浏览器界面\n'); return 1; }
+  Editor.open(a[0]);
+  return 0;
+});
+def('vi', '同 nano (模拟)', async (a, io) => CMDS.nano.fn(a, io));
+def('vim', '同 nano (模拟)', async (a, io) => CMDS.nano.fn(a, io));
+def('edit', '同 nano (模拟)', async (a, io) => CMDS.nano.fn(a, io));
+
+/* ============================================================
+ * Python 子集解释器 (假模拟)
+ * 支持: 变量/四则/字符串/f-string/if-elif-else/for(range,字符串,列表,字典)/while/
+ *       def 函数(递归)/return/break/continue/列表/字典/元组/常用内置函数与方法/math/random
+ * 不支持: class/try/lambda/with 等与第三方库 (会明确报错)
+ * ============================================================ */
+const PY_UNSP = {class:'class 语句', try:'try/except', except:'try/except', finally:'try/except',
+  lambda:'lambda', with:'with 语句', global:'global', nonlocal:'nonlocal', del:'del',
+  yield:'yield', assert:'assert', async:'async/await', await:'async/await'};
+const PY_KW = new Set(Object.keys(PY_UNSP).concat(
+  ['if','elif','else','for','while','def','return','break','continue','pass','import','from','as','and','or','not','in','is','True','False','None']));
+const PYCUR = {line:1, file:'<string>'};
+const PY_MODULES = ['math', 'random'];
+
+function pyTokenize(src){
+  const toks = []; const indents = [0];
+  let line = 1, i = 0, atLineStart = true, parDepth = 0;
+  const push = (k, v) => toks.push({k, v, line});
+  while(i < src.length){
+    if(atLineStart && parDepth === 0){
+      let j = i, col = 0;
+      while(j < src.length && (src[j] === ' ' || src[j] === '\t')){ col += src[j] === '\t' ? 4 : 1; j++; }
+      if(j < src.length && src[j] !== '\n' && src[j] !== '#'){
+        if(col > indents[indents.length-1]){ indents.push(col); push('indent', ''); }
+        else while(col < indents[indents.length-1]){
+          indents.pop(); push('dedent', '');
+          if(col > indents[indents.length-1]) throw {__pyerr:{type:'IndentationError', msg:'缩进不匹配', line}};
+        }
+        atLineStart = false; i = j; continue;
+      } else {
+        // 空行/注释行: 跳过内容并消费行尾换行 (不产生缩进 token)
+        while(j < src.length && src[j] !== '\n') j++;
+        if(j < src.length){
+          line++;
+          push('nl', '');
+          atLineStart = true;
+          i = j + 1;
+        } else {
+          i = j;
+        }
+        continue;
+      }
+    }
+    const c = src[i];
+    if(c === '\n'){ line++; if(parDepth === 0){ push('nl', ''); atLineStart = true; } i++; continue; }
+    if(c === ' ' || c === '\t'){ i++; continue; }
+    if(c === '#'){ while(i < src.length && src[i] !== '\n') i++; continue; }
+    if(c === '\\' && src[i+1] === '\n'){ i += 2; line++; continue; }
+    const numM = /^(0[xX][0-9a-fA-F]+|\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)/.exec(src.slice(i));
+    if(numM){ push('num', numM[0]); i += numM[0].length; continue; }
+    let fstr = false;
+    const nmM = /^([A-Za-z_]\w*)(?=[\s(+\-[*/%<>=!,:)\]}]|$)/.exec(src.slice(i));
+    const nmRaw = /^[A-Za-z_]\w*/.exec(src.slice(i));
+    if(nmRaw){
+      const v = nmRaw[0];
+      i += v.length;
+      if((v === 'f' || v === 'F' || v === 'rf' || v === 'fr' || v === 'r') && (src[i] === '"' || src[i] === "'")){
+        fstr = (v !== 'r'); // r 前缀按普通字符串处理
+        if(src[i] === undefined) throw {__pyerr:{type:'SyntaxError', msg:'字符串未闭合', line}};
+      } else {
+        if(PY_KW.has(v)) push('kw', v); else push('name', v);
+        continue;
+      }
+    } else if(c !== '"' && c !== "'"){
+      let op = null;
+      for(const o of ['**=','//=','**','//','==','!=','<=','>=','+=','-=','*=','/=','%=','->'])
+        if(src.startsWith(o, i)){ op = o; break; }
+      if(op){ push('op', op); i += op.length; continue; }
+      if('()+[]{},:.'.includes(c)){
+        if(c === '(' || c === '[' || c === '{') parDepth++;
+        if(c === ')' || c === ']' || c === '}') parDepth = Math.max(0, parDepth-1);
+        push('op', c); i++; continue;
+      }
+      if('=<>%'.includes(c)){ push('op', c); i++; continue; }
+      if('+-*/&|@;'.includes(c)){ push('op', c); i++; continue; }
+      throw {__pyerr:{type:'SyntaxError', msg:'意外字符 \'' + c + '\'', line}};
+    }
+    // 字符串 (可能带 f 前缀)
+    const q = src[i];
+    let buf = '', j = i + 1;
+    while(j < src.length && src[j] !== q){
+      if(src[j] === '\\'){
+        const n = src[j+1];
+        buf += n === 'n' ? '\n' : n === 't' ? '\t' : n === 'r' ? '' : n === undefined ? '\\' : n;
+        j += 2; continue;
+      }
+      if(src[j] === '\n'){ line++; buf += '\n'; j++; continue; }
+      buf += src[j++];
+    }
+    if(j >= src.length) throw {__pyerr:{type:'SyntaxError', msg:'字符串未闭合', line}};
+    i = j + 1;
+    push(fstr ? 'fstr' : 'str', buf);
+  }
+  const last = toks[toks.length-1];
+  if(toks.length && last.k !== 'nl' && last.k !== 'dedent') push('nl', '');
+  while(indents.length > 1){ indents.pop(); push('dedent', ''); }
+  return toks;
+}
+
+function pyParse(src){
+  const toks = pyTokenize(src);
+  let p = 0;
+  const peek = () => toks[p];
+  const at = (k, v) => { const t = toks[p]; return !!t && t.k === k && (v === undefined || t.v === v); };
+  const next = () => toks[p++];
+  const err = (msg, ln) => { throw {__pyerr:{type:'SyntaxError', msg, line: ln || (peek() ? peek().line : PYCUR.line)}}; };
+  const skipNl = () => { while(at('nl')) next(); };
+
+  function parseSuite(ln){
+    if(at('nl')){
+      next();
+      if(at('indent')){
+        next();
+        const body = [];
+        while(!at('dedent') && p < toks.length){
+          skipNl();
+          if(at('dedent')) break;
+          body.push(parseStmt());
+        }
+        if(at('dedent')) next();
+        if(!body.length) err('缩进块为空', ln);
+        return body;
+      }
+      err('缺少缩进块', ln);
+    }
+    return [parseStmt()];
+  }
+
+  function parseBlockHead(kw, ln){
+    // ':' 结尾的块
+    if(!at('op', ':')) err(kw + ' 语句缺少 ":"', ln);
+    next();
+    return parseSuite(ln);
+  }
+
+  function parseTarget(){
+    if(!at('name')) err('无效的赋值目标 (目标必须是变量名)');
+    const n = next().v;
+    return {t:'tname', name:n};
+  }
+  const normTarget = (e, ln) => {
+    if(e.t === 'name') return {t:'tname', name:e.name};
+    if(e.t === 'index') return {t:'tindex', obj:e.obj, idx:e.idx};
+    if(e.t === 'tuple') return {t:'ttuple', items:e.items.map(x => normTarget(x, ln))};
+    err('无效的赋值目标', ln);
+  };
+
+  function parseStmt(){
+    const t = peek();
+    const ln = t ? t.line : PYCUR.line;
+    if(!t) err('意外的语句结束', ln);
+    if(t.k === 'kw'){
+      if(PY_UNSP[t.v]) err('模拟器不支持: ' + PY_UNSP[t.v] + ' — 仅支持常用语法子集', ln);
+      switch(t.v){
+        case 'if': {
+          next();
+          const branches = [{cond: parseExpr(), line: ln, body: parseBlockHead('if', ln)}];
+          skipNl();
+          let orelse = null;
+          while(at('kw', 'elif')){
+            const el = next();
+            branches.push({cond: parseExpr(), line: el.line, body: parseBlockHead('elif', el.line)});
+            skipNl();
+          }
+          if(at('kw', 'else')){ next(); orelse = parseBlockHead('else', ln); }
+          return {t:'if', branches, orelse, line: ln};
+        }
+        case 'while': {
+          next();
+          const cond = parseExpr();
+          const body = parseBlockHead('while', ln);
+          return {t:'while', cond, body, line: ln};
+        }
+        case 'for': {
+          next();
+          const targets = [parseTarget()];
+          while(at('op', ',')){ next(); targets.push(parseTarget()); }
+          if(!at('kw', 'in')) err('for 语句缺少 "in"', ln);
+          next();
+          const iter = parseExpr();
+          const body = parseBlockHead('for', ln);
+          return {t:'for', targets, iter, body, line: ln};
+        }
+        case 'def': {
+          next();
+          if(!at('name')) err('def 缺少函数名', ln);
+          const name = next().v;
+          if(!at('op', '(')) err('def 缺少参数列表', ln);
+          next();
+          const params = [];
+          while(!at('op', ')')){
+            if(at('op', '*') || at('op', '**')) err('模拟器不支持: *args/**kwargs', ln);
+            if(!at('name')) err('无效的参数名', ln);
+            const pn = next().v;
+            let pd = null;
+            if(at('op', '=')){ next(); pd = parseExpr(); }
+            params.push({name: pn, def: pd});
+            if(at('op', ',')) next();
+          }
+          next();
+          // 非默认参数不能出现在默认参数之后
+          const di = params.findIndex(x => x.def);
+          if(di >= 0 && params.slice(di).some(x => !x.def)) err('非默认参数不能出现在默认参数之后', ln);
+          const body = parseBlockHead('def', ln);
+          return {t:'def', name, params, body, line: ln};
+        }
+        case 'return': {
+          next();
+          if(at('nl') || p >= toks.length || at('dedent')) return {t:'return', e:null, line: ln};
+          const vals = [parseExpr()];
+          while(at('op', ',')){ next(); vals.push(parseExpr()); }
+          return {t:'return', e: vals.length === 1 ? vals[0] : {t:'tuple', items: vals}, line: ln};
+        }
+        case 'break': next(); return {t:'break', line: ln};
+        case 'continue': next(); return {t:'continue', line: ln};
+        case 'pass': next(); return {t:'pass', line: ln};
+        case 'import': {
+          next();
+          if(!at('name')) err('import 缺少模块名', ln);
+          const mod = next().v;
+          if(at('kw', 'as')) err('模拟器不支持: import as', ln);
+          if(!PY_MODULES.includes(mod)) err('模拟仅内置模块: ' + PY_MODULES.join('/') + ' (不支持 ' + mod + ')', ln);
+          return {t:'import', mod, line: ln};
+        }
+        case 'from': {
+          next();
+          if(!at('name')) err('from 缺少模块名', ln);
+          const mod = next().v;
+          if(!PY_MODULES.includes(mod)) err('模拟仅内置模块: ' + PY_MODULES.join('/') + ' (不支持 ' + mod + ')', ln);
+          if(!at('kw', 'import')) err('from ... 缺少 import', ln);
+          next();
+          const names = [];
+          while(!at('nl') && p < toks.length){
+            if(at('name')) names.push(next().v);
+            else if(at('op', '*')) err('模拟器不支持: from ... import *', ln);
+            else next();
+          }
+          return {t:'fromimport', mod, names, line: ln};
+        }
+        default: err('意外的关键字 ' + t.v, ln);
+      }
+    }
+    // 简单语句: 赋值 / 表达式
+    const first = parseExpr();
+    if(at('op', ',')){
+      // 元组解包赋值 a, b = x, y
+      next();
+      const targets = [first, parseExpr()];
+      while(at('op', ',')){ next(); targets.push(parseExpr()); }
+      if(!at('op', '=')) err('无效的赋值', ln);
+      next();
+      let exprs = [parseExpr()];
+      while(at('op', ',')){ next(); exprs.push(parseExpr()); }
+      if(exprs.length === 1 && exprs[0].t === 'tuple' && exprs[0].items.length === targets.length)
+        exprs = exprs[0].items;
+      if(targets.length !== exprs.length) err('赋值两边数量不一致', ln);
+      return {t:'multi', targets: targets.map(x => normTarget(x, ln)), exprs, line: ln};
+    }
+    if(at('op', '=')){
+      next();
+      return {t:'assign', target: normTarget(first, ln), expr: parseExpr(), line: ln};
+    }
+    const aug = ['+=','-=','*=','/=','%=','//=','**='].find(o => at('op', o));
+    if(aug){
+      next();
+      const e = parseExpr();
+      if(first.t !== 'name' && first.t !== 'index') err('增强赋值目标不支持', ln);
+      return {t:'aug', op: aug.slice(0, -1), target: first.t === 'name' ? {t:'tname', name:first.name} : {t:'tindex', obj:first.obj, idx:first.idx}, expr: e, line: ln};
+    }
+    return {t:'expr', e: first, line: ln};
+  }
+
+  /* 表达式解析 */
+  function parseExpr(){ return parseOr(); }
+  function parseOr(){
+    let l = parseAnd();
+    while(at('kw', 'or')){ const ln = next().line; l = {t:'or', l, r: parseAnd(), line: ln}; }
+    return l;
+  }
+  function parseAnd(){
+    let l = parseNot();
+    while(at('kw', 'and')){ const ln = next().line; l = {t:'and', l, r: parseNot(), line: ln}; }
+    return l;
+  }
+  function parseNot(){
+    if(at('kw', 'not')){ const ln = next().line; return {t:'not', e: parseNot(), line: ln}; }
+    return parseCmp();
+  }
+  function parseCmp(){
+    const l = parseAdd();
+    let op = null;
+    if(at('op', '==') || at('op', '!=') || at('op', '<') || at('op', '>') || at('op', '<=') || at('op', '>=')) op = next().v;
+    else if(at('kw', 'in')){ next(); op = 'in'; }
+    else if(at('kw', 'not') && toks[p+1] && toks[p+1].k === 'kw' && toks[p+1].v === 'in'){ next(); next(); op = 'not in'; }
+    else if(at('kw', 'is')){ next(); op = 'is'; if(at('kw', 'not')){ next(); op = 'is not'; } }
+    if(op) return {t:'cmp', op, l, r: parseAdd(), line: peek() ? peek().line : l.line};
+    return l;
+  }
+  function parseAdd(){
+    let l = parseMul();
+    while(at('op', '+') || at('op', '-')){
+      const op = next().v;
+      l = {t:'bin', op, l, r: parseMul(), line: peek() ? peek().line : l.line};
+    }
+    return l;
+  }
+  function parseMul(){
+    let l = parseUnary();
+    while(at('op', '*') || at('op', '/') || at('op', '//') || at('op', '%')){
+      const op = next().v;
+      l = {t:'bin', op, l, r: parseUnary(), line: peek() ? peek().line : l.line};
+    }
+    return l;
+  }
+  function parseUnary(){
+    if(at('op', '-')){ const ln = next().line; return {t:'neg', e: parseUnary(), line: ln}; }
+    if(at('op', '+')){ next(); return parseUnary(); }
+    return parsePow();
+  }
+  function parsePow(){
+    const l = parsePostfix();
+    if(at('op', '**')){ next(); return {t:'bin', op:'**', l, r: parseUnary(), line: peek() ? peek().line : l.line}; }
+    return l;
+  }
+  function parsePostfix(){
+    let e = parseAtom();
+    for(;;){
+      if(at('op', '(')){
+        const ln = next().line;
+        const args = [];
+        while(!at('op', ')')){
+          if(at('op', '*')) err('模拟器不支持: *args 解包', ln);
+          // 关键字参数 (print 的 sep/end 等)
+          if(at('name') && toks[p+1] && toks[p+1].k === 'op' && toks[p+1].v === '='){
+            const kn = next().v; next();
+            args.push({kw: kn, e: parseExpr()});
+          } else args.push({e: parseExpr()});
+          if(at('op', ',')) next();
+        }
+        next();
+        e = {t:'call', fn:e, args, line: ln};
+        continue;
+      }
+      if(at('op', '[')){
+        const ln = next().line;
+        if(at('op', ':')){
+          next();
+          let lo = null, hi = null;
+          if(!at('op', ']')) hi = parseExpr();
+          if(!at('op', ']')) err('切片只支持 [i:j] 形式', ln);
+          next();
+          e = {t:'slice', obj:e, lo, hi, line: ln};
+          continue;
+        }
+        const idx = parseExpr();
+        if(at('op', ':')){
+          next();
+          let hi = null;
+          if(!at('op', ']')) hi = parseExpr();
+          if(!at('op', ']')) err('切片只支持 [i:j] 形式', ln);
+          next();
+          e = {t:'slice', obj:e, lo:idx, hi, line: ln};
+          continue;
+        }
+        if(!at('op', ']')) err('缺少 "]"', ln);
+        next();
+        e = {t:'index', obj:e, idx, line: ln};
+        continue;
+      }
+      if(at('op', '.')){
+        next();
+        if(!at('name')) err('缺少属性名', peek() ? peek().line : PYCUR.line);
+        const name = next().v;
+        e = {t:'attr', obj:e, name, line: peek() ? peek().line : PYCUR.line};
+        continue;
+      }
+      break;
+    }
+    return e;
+  }
+  function parseAtom(){
+    const t = peek();
+    if(!t) err('表达式意外结束');
+    const ln = t.line;
+    if(t.k === 'num'){ next(); return {t:'num', v:Number(t.v), raw:t.v}; }
+    if(t.k === 'str'){ next(); return {t:'str', v:t.v}; }
+    if(t.k === 'fstr'){ next(); return {t:'fstr', v:t.v}; }
+    if(t.k === 'name'){ next(); return {t:'name', name:t.v}; }
+    if(t.k === 'kw'){
+      if(t.v === 'True'){ next(); return {t:'const', v:true}; }
+      if(t.v === 'False'){ next(); return {t:'const', v:false}; }
+      if(t.v === 'None'){ next(); return {t:'const', v:null}; }
+      if(PY_UNSP[t.v]) err('模拟器不支持: ' + PY_UNSP[t.v], ln);
+      err('意外的关键字 ' + t.v, ln);
+    }
+    if(t.k === 'op' && t.v === '('){
+      next();
+      if(at('op', ')')){ next(); return {t:'tuple', items:[]}; }
+      const items = [parseExpr()];
+      while(at('op', ',')){ next(); items.push(parseExpr()); }
+      if(!at('op', ')')) err('缺少 ")"', ln);
+      next();
+      if(items.length === 1 && !(toks[p-3] && toks[p-3].k === 'op' && toks[p-3].v === ',')) return items[0];
+      return {t:'tuple', items};
+    }
+    if(t.k === 'op' && t.v === '['){
+      next();
+      const items = [];
+      while(!at('op', ']')){
+        items.push(parseExpr());
+        if(at('op', ',')) next();
+      }
+      next();
+      return {t:'list', items};
+    }
+    if(t.k === 'op' && t.v === '{'){
+      next();
+      const pairs = [];
+      while(!at('op', '}')){
+        const k = parseExpr();
+        if(!at('op', ':')) err('字典字面量缺少 ":"', ln);
+        next();
+        const v = parseExpr();
+        pairs.push([k, v]);
+        if(at('op', ',')) next();
+      }
+      next();
+      return {t:'dict', pairs};
+    }
+    err('意外的记号 \'' + (t.v || t.k) + '\'', ln);
+  }
+
+  skipNl();
+  const stmts = [];
+  while(p < toks.length){
+    skipNl();
+    if(p >= toks.length) break;
+    stmts.push(parseStmt());
+    skipNl();
+  }
+  return {stmts};
+}
+
+/* ---------------- Python 求值器 ---------------- */
+function pyNewEnv(parent){ const e = Object.create(null); e.__parent = parent || null; return e; }
+function pyErrV(type, msg){ return {__pyerr:{type, msg, line: PYCUR.line}}; }
+function pyTypeName(v){
+  if(v === null || v === undefined) return 'NoneType';
+  if(typeof v === 'boolean') return 'bool';
+  if(typeof v === 'number') return Number.isInteger(v) ? 'int' : 'float';
+  if(typeof v === 'string') return 'str';
+  if(Array.isArray(v)) return 'list';
+  if(v && v.__pyfn) return 'function';
+  if(v && v.__mod) return 'module';
+  if(v && v.__range) return 'range';
+  if(v && v.__tuple) return 'tuple';
+  if(typeof v === 'object') return 'dict';
+  return 'object';
+}
+function pyTruth(v){
+  if(v === null || v === undefined || v === false) return false;
+  if(v === true) return true;
+  if(typeof v === 'number') return v !== 0;
+  if(typeof v === 'string') return v.length > 0;
+  if(Array.isArray(v)) return v.length > 0;
+  if(v && v.__tuple) return v.__tuple.length > 0;
+  if(v && v.__range) return pyRangeArr(v).length > 0;
+  if(typeof v === 'object') return Object.keys(v).length > 0;
+  return true;
+}
+function pyRangeArr(r){
+  const {a, b, st} = r.__range;
+  const n = Math.max(0, Math.ceil((b - a) / st));
+  if(n > 200000) throw pyErrV('MemoryError', 'range 过大 (模拟限制 200000)');
+  const out = [];
+  for(let i = 0; i < n; i++) out.push(a + i * st);
+  return out;
+}
+function pyRepr(v){
+  if(v === null || v === undefined) return 'None';
+  if(v === true) return 'True';
+  if(v === false) return 'False';
+  if(typeof v === 'number') return String(v);
+  if(typeof v === 'string') return "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n') + "'";
+  if(Array.isArray(v)) return '[' + v.map(pyRepr).join(', ') + ']';
+  if(v && v.__tuple) return '(' + v.__tuple.map(pyRepr).join(', ') + (v.__tuple.length === 1 ? ',' : '') + ')';
+  if(v && v.__range){ const r = v.__range; return 'range(' + r.a + ', ' + r.b + (r.st !== 1 ? ', ' + r.st : '') + ')'; }
+  if(v && v.__pyfn) return '<function ' + v.__pyfn.name + '>';
+  if(v && v.__mod) return "<module '" + v.__mod + "'>";
+  if(typeof v === 'object') return '{' + Object.keys(v).map(k => pyRepr(k) + ': ' + pyRepr(v[k])).join(', ') + '}';
+  if(typeof v === 'function') return '<builtin-function>';
+  return String(v);
+}
+function pyStr(v){
+  if(typeof v === 'string') return v;
+  return pyRepr(v);
+}
+function pyEq(a, b){
+  if(a === b) return true;
+  if(a === null || b === null) return false;
+  if(typeof a === 'number' && typeof b === 'number') return a === b;
+  if(Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((x, i) => pyEq(x, b[i]));
+  if(a && a.__tuple && b && b.__tuple) return pyEq(a.__tuple, b.__tuple);
+  if(a && a.__tuple && Array.isArray(b)) return pyEq(a.__tuple, b);
+  if(Array.isArray(a) && b && b.__tuple) return pyEq(a, b.__tuple);
+  if(typeof a === 'object' && typeof b === 'object'){
+    const ka = Object.keys(a), kb = Object.keys(b);
+    return ka.length === kb.length && ka.every(k => k in b && pyEq(a[k], b[k]));
+  }
+  return false;
+}
+function pyContains(container, item){
+  if(typeof container === 'string') return container.includes(item);
+  if(Array.isArray(container)) return container.some(x => pyEq(x, item));
+  if(container && container.__tuple) return container.__tuple.some(x => pyEq(x, item));
+  if(container && typeof container === 'object') return String(item) in container;
+  throw pyErrV('TypeError', "argument of type '" + pyTypeName(container) + "' is not iterable");
+}
+function pyCmpOrder(op, a, b){
+  if(typeof a === 'number' && typeof b === 'number' || typeof a === 'string' && typeof b === 'string'){
+    switch(op){
+      case '<': return a < b; case '>': return a > b;
+      case '<=': return a <= b; case '>=': return a >= b;
+    }
+  }
+  throw pyErrV('TypeError', "'<' not supported between instances of '" + pyTypeName(a) + "' and '" + pyTypeName(b) + "'");
+}
+function pyBinop(op, a, b){
+  if(op === '+'){
+    if(typeof a === 'number' && typeof b === 'number') return a + b;
+    if(typeof a === 'string' && typeof b === 'string') return a + b;
+    if(Array.isArray(a) && Array.isArray(b)) return a.concat(b);
+    if(a && a.__tuple && b && b.__tuple) return {__tuple: a.__tuple.concat(b.__tuple)};
+    if(typeof a === 'string' || typeof b === 'string')
+      throw pyErrV('TypeError', 'can only concatenate str' + (typeof a === 'string' ? '' : ' (not "' + pyTypeName(b) + '")') + ' to str' + (typeof b === 'string' ? '' : ''));
+    throw pyErrV('TypeError', "unsupported operand type(s) for +: '" + pyTypeName(a) + "' and '" + pyTypeName(b) + "'");
+  }
+  if(op === '*'){
+    if(typeof a === 'number' && typeof b === 'number') return a * b;
+    if(typeof a === 'string' && typeof b === 'number') return b < 0 ? '' : a.repeat(Math.floor(b));
+    if(Array.isArray(a) && typeof b === 'number'){ let o = []; for(let i = 0; i < Math.floor(b); i++) o = o.concat(a); return o; }
+    throw pyErrV('TypeError', "can't multiply sequence by non-int of type '" + pyTypeName(b) + "'");
+  }
+  if(typeof a !== 'number' || typeof b !== 'number')
+    throw pyErrV('TypeError', "unsupported operand type(s) for " + op + ": '" + pyTypeName(a) + "' and '" + pyTypeName(b) + "'");
+  switch(op){
+    case '-': return a - b;
+    case '/': if(b === 0) throw pyErrV('ZeroDivisionError', 'division by zero'); return a / b;
+    case '//': if(b === 0) throw pyErrV('ZeroDivisionError', 'integer division or modulo by zero'); return Math.floor(a / b);
+    case '%': if(b === 0) throw pyErrV('ZeroDivisionError', 'division by zero'); return a - b * Math.floor(a / b);
+    case '**': return Math.pow(a, b);
+  }
+  throw pyErrV('TypeError', '未知运算符 ' + op);
+}
+
+async function pyGet(name, env){
+  let e = env;
+  while(e){
+    if(name in e) return e[name];
+    e = e.__parent;
+  }
+  const g = pyRootEnv(env);
+  if(g && g.__builtins && name in g.__builtins) return g.__builtins[name];
+  throw pyErrV('NameError', "name '" + name + "' is not defined");
+}
+function pyRootEnv(env){
+  let e = env;
+  while(e && e.__parent) e = e.__parent;
+  return e;
+}
+function pySetVar(env, name, v){ env[name] = v; }
+
+async function pyEval(e, env){
+  switch(e.t){
+    case 'num': return e.v;
+    case 'str': return e.v;
+    case 'fstr': return pyFmt(e.v, env);
+    case 'const': return e.v;
+    case 'name': return await pyGet(e.name, env);
+    case 'list': {
+      const o = [];
+      for(const it of e.items) o.push(await pyEval(it, env));
+      return o;
+    }
+    case 'tuple': {
+      const o = [];
+      for(const it of e.items) o.push(await pyEval(it, env));
+      return {__tuple: o};
+    }
+    case 'dict': {
+      const o = {};
+      for(const [k, v] of e.pairs){
+        const kv = await pyEval(k, env);
+        if(typeof kv === 'object' && !Array.isArray(kv)) throw pyErrV('TypeError', 'unhashable type (字典键只能是标量)');
+        o[String(kv)] = await pyEval(v, env);
+      }
+      return o;
+    }
+    case 'or': { const l = await pyEval(e.l, env); return pyTruth(l) ? l : await pyEval(e.r, env); }
+    case 'and': { const l = await pyEval(e.l, env); return pyTruth(l) ? await pyEval(e.r, env) : l; }
+    case 'not': return !pyTruth(await pyEval(e.e, env));
+    case 'neg': { const v = await pyEval(e.e, env); if(typeof v !== 'number') throw pyErrV('TypeError', "bad operand type for unary -: '" + pyTypeName(v) + "'"); return -v; }
+    case 'bin': return pyBinop(e.op, await pyEval(e.l, env), await pyEval(e.r, env));
+    case 'cmp': {
+      const a = await pyEval(e.l, env), b = await pyEval(e.r, env);
+      switch(e.op){
+        case '==': return pyEq(a, b);
+        case '!=': return !pyEq(a, b);
+        case 'is': return pyEq(a, b);
+        case 'is not': return !pyEq(a, b);
+        case 'in': return pyContains(b, a);
+        case 'not in': return !pyContains(b, a);
+        default: return pyCmpOrder(e.op, a, b);
+      }
+    }
+    case 'call': return await pyCallNode(e, env);
+    case 'attr': {
+      const obj = await pyEval(e.obj, env);
+      return pyAttr(obj, e.name);
+    }
+    case 'index': {
+      const obj = await pyEval(e.obj, env);
+      let idx = await pyEval(e.idx, env);
+      return pyIndex(obj, idx);
+    }
+    case 'slice': {
+      const obj = await pyEval(e.obj, env);
+      const lo = e.lo ? await pyEval(e.lo, env) : null;
+      const hi = e.hi ? await pyEval(e.hi, env) : null;
+      return pySlice(obj, lo, hi);
+    }
+  }
+  throw pyErrV('SyntaxError', '内部: 未知表达式节点 ' + e.t);
+}
+function pyIndex(obj, idx){
+  if(typeof idx !== 'number' || !Number.isInteger(idx))
+    throw pyErrV('TypeError', (pyTypeName(obj)) + ' indices must be integers');
+  if(typeof obj === 'string' || Array.isArray(obj)){
+    const n = obj.length;
+    let i = idx < 0 ? n + idx : idx;
+    if(i < 0 || i >= n) throw pyErrV('IndexError', (typeof obj === 'string' ? 'string' : 'list') + ' index out of range');
+    return obj[i];
+  }
+  if(obj && obj.__tuple){
+    const a = obj.__tuple;
+    let i = idx < 0 ? a.length + idx : idx;
+    if(i < 0 || i >= a.length) throw pyErrV('IndexError', 'tuple index out of range');
+    return a[i];
+  }
+  if(obj && typeof obj === 'object'){
+    if(String(idx) in obj) return obj[String(idx)];
+    throw pyErrV('KeyError', pyRepr(typeof idx === 'string' ? idx : idx));
+  }
+  throw pyErrV('TypeError', "'" + pyTypeName(obj) + "' object is not subscriptable");
+}
+function pySlice(obj, lo, hi){
+  const n = obj.length;
+  let l = lo === null ? 0 : (lo < 0 ? Math.max(0, n + lo) : Math.min(lo, n));
+  let h = hi === null ? n : (hi < 0 ? Math.max(0, n + hi) : Math.min(hi, n));
+  if(typeof obj === 'string') return obj.slice(l, h);
+  if(Array.isArray(obj)) return obj.slice(l, h);
+  if(obj && obj.__tuple) return {__tuple: obj.__tuple.slice(l, h)};
+  throw pyErrV('TypeError', "'" + pyTypeName(obj) + "' object is not subscriptable");
+}
+async function pyCallNode(e, env){
+  const fn = await pyEval(e.fn, env);
+  const args = [], kwargs = {};
+  for(const a of e.args){
+    if(a.kw) kwargs[a.kw] = await pyEval(a.e, env);
+    else args.push(await pyEval(a.e, env));
+  }
+  return await pyCall(fn, args, kwargs);
+}
+async function pyCall(fn, args, kwargs){
+  if(typeof fn === 'function'){
+    const finalArgs = args.slice();
+    if(kwargs && Object.keys(kwargs).length) finalArgs.push({__kwargs: kwargs});
+    return await fn.apply(null, finalArgs);
+  }
+  if(fn && fn.__pyfn){
+    const f = fn.__pyfn;
+    if(S.pyDepth++ > 150){
+      S.pyDepth--;
+      throw pyErrV('RecursionError', '递归超过 150 层 (模拟限制)');
+    }
+    try{
+      const env = pyNewEnv(f.env);
+      for(let i = 0; i < f.params.length; i++){
+        const pm = f.params[i];
+        if(i < args.length) env[pm.name] = args[i];
+        else if(kwargs && pm.name in kwargs) env[pm.name] = kwargs[pm.name];
+        else if(pm.def) env[pm.name] = await pyEval(pm.def, env);
+        else throw pyErrV('TypeError', f.name + "() missing required argument '" + pm.name + "'");
+      }
+      const extra = args.length - f.params.length;
+      if(extra > 0) throw pyErrV('TypeError', f.name + '() takes ' + f.params.length + ' arguments but ' + args.length + ' were given');
+      try{ await pyExecBlock(f.body, env); }
+      catch(x){
+        if(x && x.__ctrl === 'return') return x.v;
+        throw x;
+      }
+      return null;
+    } finally { S.pyDepth--; }
+  }
+  throw pyErrV('TypeError', "'" + pyTypeName(fn) + "' object is not callable");
+}
+
+function pyAttr(obj, name){
+  if(typeof obj === 'string'){
+    const S1 = obj;
+    const m = {
+      upper: () => S1.toUpperCase(), lower: () => S1.toLowerCase(),
+      strip: (c) => c ? S1.replace(new RegExp('^[' + escRegex(c) + ']+|[' + escRegex(c) + ']+$', 'g'), '') : S1.trim(),
+      lstrip: (c) => c ? S1.replace(new RegExp('^[' + escRegex(c) + ']+'), '') : S1.replace(/^\s+/, ''),
+      rstrip: (c) => c ? S1.replace(new RegExp('[' + escRegex(c) + ']+$'), '') : S1.replace(/\s+$/, ''),
+      split: (sep) => { if(sep === undefined) return S1.trim().length ? S1.trim().split(/\s+/) : []; return S1.split(sep); },
+      join: (arr) => {
+        const parts = (Array.isArray(arr) ? arr : (arr && arr.__tuple ? arr.__tuple : [])).map(x => pyStr(x));
+        return parts.join(S1);
+      },
+      replace: (a, b) => S1.split(a).join(b),
+      find: (s) => S1.indexOf(s), count: (s) => S1.split(s).length - 1,
+      startswith: (s) => S1.startsWith(s), endswith: (s) => S1.endsWith(s),
+      format: (...args) => { let i = 0; return S1.replace(/\{\}/g, () => pyStr(args[i++])); },
+      isdigit: () => /^\d+$/.test(S1), isalpha: () => /^[A-Za-z]+$/.test(S1),
+      title: () => S1.replace(/\w\S*/g, w => w[0].toUpperCase() + w.slice(1).toLowerCase()),
+      capitalize: () => S1.charAt(0).toUpperCase() + S1.slice(1),
+      zfill: (w) => S1.padStart(w, '0')
+    };
+    if(name in m) return m[name];
+    throw pyErrV('AttributeError', "'str' object has no attribute '" + name + "'");
+  }
+  if(Array.isArray(obj)){
+    const A1 = obj;
+    const m = {
+      append: (x) => { A1.push(x); return null; },
+      extend: (o) => { const arr = Array.isArray(o) ? o : (o && o.__tuple ? o.__tuple : null); if(!arr) throw pyErrV('TypeError', "'int' object is not iterable"); A1.push(...arr); return null; },
+      insert: (i, x) => { A1.splice(i < 0 ? Math.max(0, A1.length + i) : i, 0, x); return null; },
+      pop: (i) => { if(!A1.length) throw pyErrV('IndexError', 'pop from empty list'); const idx = i === undefined ? A1.length - 1 : (i < 0 ? A1.length + i : i); if(idx < 0 || idx >= A1.length) throw pyErrV('IndexError', 'pop index out of range'); return A1.splice(idx, 1)[0]; },
+      remove: (x) => { const i = A1.findIndex(y => pyEq(y, x)); if(i < 0) throw pyErrV('ValueError', 'list.remove(x): x not in list'); A1.splice(i, 1); return null; },
+      index: (x) => { const i = A1.findIndex(y => pyEq(y, x)); if(i < 0) throw pyErrV('ValueError', pyRepr(x) + ' is not in list'); return i; },
+      count: (x) => A1.filter(y => pyEq(y, x)).length,
+      sort: (kw) => {
+        const opt = (kw && kw.__kwargs) || {};
+        A1.sort((a, b) => {
+          if(typeof a === 'number' && typeof b === 'number') return a - b;
+          if(typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
+          if(typeof a === 'boolean' && typeof b === 'boolean') return (a?1:0) - (b?1:0);
+          throw pyErrV('TypeError', "'<' not supported between instances of '" + pyTypeName(a) + "' and '" + pyTypeName(b) + "'");
+        });
+        if(opt.reverse === true) A1.reverse();
+        return null;
+      },
+      reverse: () => { A1.reverse(); return null; },
+      clear: () => { A1.length = 0; return null; },
+      copy: () => A1.slice()
+    };
+    if(name in m) return m[name];
+    throw pyErrV('AttributeError', "'list' object has no attribute '" + name + "'");
+  }
+  if(obj && typeof obj === 'object' && !obj.__pyfn && !obj.__mod){
+    const O1 = obj;
+    const m = {
+      keys: () => Object.keys(O1),
+      values: () => Object.keys(O1).map(k => O1[k]),
+      items: () => Object.keys(O1).map(k => ({__tuple: [k, O1[k]]})),
+      get: (k, d) => (String(k) in O1 ? O1[String(k)] : (d === undefined ? null : d)),
+      pop: (k) => { if(!(String(k) in O1)) throw pyErrV('KeyError', pyRepr(String(k))); const v = O1[String(k)]; delete O1[String(k)]; return v; },
+      update: (o) => { Object.assign(O1, o); return null; },
+      clear: () => { for(const k of Object.keys(O1)) delete O1[k]; return null; },
+      copy: () => Object.assign({}, O1)
+    };
+    if(name in m) return m[name];
+    if(name in O1) return O1[name];
+    throw pyErrV('AttributeError', "'dict' object has no attribute '" + name + "'");
+  }
+  if(obj && obj.__mod){
+    if(name in obj) return obj[name];
+    throw pyErrV('AttributeError', "module '" + obj.__mod + "' has no attribute '" + name + "'");
+  }
+  throw pyErrV('AttributeError', "'" + pyTypeName(obj) + "' object has no attribute '" + name + "'");
+}
+function escRegex(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+/* f-string: {expr[:spec]} */
+async function pyFmt(src, env){
+  let out = '', i = 0;
+  while(i < src.length){
+    const c = src[i];
+    if(c === '{' && src[i+1] === '{'){ out += '{'; i += 2; continue; }
+    if(c === '}' && src[i+1] === '}'){ out += '}'; i += 2; continue; }
+    if(c === '{'){
+      let depth = 1, j = i + 1, buf = '';
+      while(j < src.length && depth > 0){
+        if(src[j] === '{') depth++;
+        else if(src[j] === '}'){ depth--; if(depth === 0) break; }
+        buf += src[j++];
+      }
+      if(depth !== 0) throw pyErrV('SyntaxError', "f-string: 未闭合的 '{'");
+      i = j + 1;
+      let spec = null;
+      const cm = findFmtColon(buf);
+      if(cm >= 0){ spec = buf.slice(cm + 1); buf = buf.slice(0, cm); }
+      let v = await pyEvalExprStr(buf.trim(), env);
+      if(spec !== null) v = pySpec(v, spec);
+      out += pyStr(v);
+      continue;
+    }
+    out += c; i++;
+  }
+  return out;
+}
+function findFmtColon(s){
+  let depth = 0, q = null;
+  for(let i = 0; i < s.length; i++){
+    const c = s[i];
+    if(q){ if(c === q) q = null; continue; }
+    if(c === '"' || c === "'"){ q = c; continue; }
+    if(c === '[' || c === '(' || c === '{') depth++;
+    if(c === ']' || c === ')' || c === '}') depth--;
+    if(c === ':' && depth === 0) return i;
+  }
+  return -1;
+}
+function pySpec(v, spec){
+  const m = /^\.(\d+)f$/.exec(spec);
+  if(m && typeof v === 'number') return Number(v.toFixed(Number(m[1])));
+  if(/^(d|s)$/.test(spec.trim())) return v;
+  const w = /^(\d+)$/.exec(spec.trim());
+  if(w) return pyStr(v).padStart(Number(w[1]));
+  return v; // 其它规格忽略
+}
+async function pyEvalExprStr(src, env){
+  const prog = pyParse(src);
+  if(prog.stmts.length !== 1 || prog.stmts[0].t !== 'expr')
+    throw pyErrV('SyntaxError', 'f-string 内只能是单个表达式');
+  return await pyEval(prog.stmts[0].e, env);
+}
+
+/* ---------------- 语句执行 ---------------- */
+async function pyExecBlock(stmts, env){
+  for(const st of stmts){
+    PYCUR.line = st.line || PYCUR.line;
+    await pyExec(st, env);
+  }
+}
+async function pyExec(st, env){
+  switch(st.t){
+    case 'assign': {
+      const v = await pyEval(st.expr, env);
+      await pyAssign(st.target, v, env);
+      return null;
+    }
+    case 'multi': {
+      const vals = [];
+      for(const ex of st.exprs) vals.push(await pyEval(ex, env));
+      for(let i = 0; i < st.targets.length; i++) await pyAssign(st.targets[i], vals[i], env);
+      return null;
+    }
+    case 'aug': {
+      if(st.target.t === 'tname'){
+        const old = await pyGet(st.target.name, env);
+        pySetVar(env, st.target.name, pyBinop(st.op, old, await pyEval(st.expr, env)));
+      } else {
+        const obj = await pyEval(st.target.obj, env);
+        let idx = await pyEval(st.target.idx, env);
+        const old = pyIndex(obj, idx);
+        pyIndexSet(obj, idx, pyBinop(st.op, old, await pyEval(st.expr, env)));
+      }
+      return null;
+    }
+    case 'expr': return await pyEval(st.e, env);
+    case 'if': {
+      for(const br of st.branches){
+        if(pyTruth(await pyEval(br.cond, env))){
+          await pyExecBlock(br.body, env);
+          return null;
+        }
+      }
+      if(st.orelse) await pyExecBlock(st.orelse, env);
+      return null;
+    }
+    case 'while': {
+      let n = 0;
+      while(pyTruth(await pyEval(st.cond, env))){
+        if(++n > 100000) throw pyErrV('RuntimeError', 'while 循环超过 100000 次 (模拟限制)');
+        try{ await pyExecBlock(st.body, env); }
+        catch(x){
+          if(x && x.__ctrl === 'break') return null;
+          if(x && x.__ctrl === 'continue') continue;
+          throw x;
+        }
+      }
+      return null;
+    }
+    case 'for': {
+      const it = await pyEval(st.iter, env);
+      let seq;
+      if(Array.isArray(it)) seq = it.slice();
+      else if(typeof it === 'string') seq = it.split('');
+      else if(it && it.__tuple) seq = it.__tuple.slice();
+      else if(it && it.__range) seq = pyRangeArr(it);
+      else if(it && typeof it === 'object') seq = Object.keys(it);
+      else if(typeof it === 'number') throw pyErrV('TypeError', "'int' object is not iterable");
+      else throw pyErrV('TypeError', "'" + pyTypeName(it) + "' object is not iterable");
+      for(const item of seq){
+        if(st.targets.length === 1) pySetVar(env, st.targets[0].name, item);
+        else if(st.targets.length === 2 && item && item.__tuple){
+          pySetVar(env, st.targets[0].name, item.__tuple[0]);
+          pySetVar(env, st.targets[1].name, item.__tuple[1]);
+        } else throw pyErrV('ValueError', 'too many values to unpack');
+        try{ await pyExecBlock(st.body, env); }
+        catch(x){
+          if(x && x.__ctrl === 'break') return null;
+          if(x && x.__ctrl === 'continue') continue;
+          throw x;
+        }
+      }
+      return null;
+    }
+    case 'def': pySetVar(env, st.name, {__pyfn:{name: st.name, params: st.params, body: st.body, env}}); return null;
+    case 'return': throw {__ctrl:'return', v: st.e ? await pyEval(st.e, env) : null};
+    case 'break': throw {__ctrl:'break'};
+    case 'continue': throw {__ctrl:'continue'};
+    case 'pass': return null;
+    case 'import': {
+      pySetVar(env, st.mod, pyModule(st.mod));
+      return null;
+    }
+    case 'fromimport': {
+      const mod = pyModule(st.mod);
+      for(const n of st.names){
+        if(!(n in mod)) throw pyErrV('ImportError', "cannot import name '" + n + "' from '" + st.mod + "'");
+        pySetVar(env, n, mod[n]);
+      }
+      return null;
+    }
+  }
+  throw pyErrV('SyntaxError', '内部: 未知语句节点 ' + st.t);
+}
+function pyIndexSet(obj, idx, v){
+  if(Array.isArray(obj)){
+    let i = idx < 0 ? obj.length + idx : idx;
+    if(i < 0 || i >= obj.length) throw pyErrV('IndexError', 'list assignment index out of range');
+    obj[i] = v; return;
+  }
+  if(obj && typeof obj === 'object'){ obj[String(idx)] = v; return; }
+  throw pyErrV('TypeError', "'" + pyTypeName(obj) + "' object does not support item assignment");
+}
+async function pyAssign(target, v, env){
+  if(target.t === 'tname'){ pySetVar(env, target.name, v); return; }
+  if(target.t === 'tindex'){
+    const obj = await pyEval(target.obj, env);
+    const idx = await pyEval(target.idx, env);
+    pyIndexSet(obj, idx, v);
+    return;
+  }
+  if(target.t === 'ttuple'){
+    const arr = Array.isArray(v) ? v : (v && v.__tuple ? v.__tuple : null);
+    if(!arr || arr.length !== target.items.length) throw pyErrV('ValueError', 'too many/few values to unpack');
+    for(let i = 0; i < target.items.length; i++) await pyAssign(target.items[i], arr[i], env);
+    return;
+  }
+  throw pyErrV('SyntaxError', '无效的赋值目标');
+}
+
+/* ---------------- 内置函数与模块 ---------------- */
+function pyModule(name){
+  if(name === 'math') return {__mod:'math', pi: Math.PI, e: Math.E,
+    sqrt: x => numArg(x, 'sqrt', Math.sqrt), floor: x => numArg(x, 'floor', Math.floor),
+    ceil: x => numArg(x, 'ceil', Math.ceil), fabs: x => numArg(x, 'fabs', Math.abs),
+    pow: (a, b) => Math.pow(a, b), sin: x => numArg(x, 'sin', Math.sin), cos: x => numArg(x, 'cos', Math.cos),
+    tan: x => numArg(x, 'tan', Math.tan), log: (x, b) => b === undefined ? Math.log(x) : Math.log(x) / Math.log(b),
+    factorial: x => { if(!Number.isInteger(x) || x < 0) throw pyErrV('ValueError', 'factorial() not defined for negative/non-int values'); let r = 1; for(let i = 2; i <= x; i++) r *= i; return r; }};
+  if(name === 'random') return {__mod:'random',
+    random: () => Math.random(),
+    randint: (a, b) => { if(typeof a !== 'number' || typeof b !== 'number') throw pyErrV('ValueError', 'randint 需要整数区间'); return a + Math.floor(Math.random() * (b - a + 1)); },
+    choice: (seq) => { const arr = Array.isArray(seq) ? seq : (typeof seq === 'string' ? seq.split('') : null); if(!arr || !arr.length) throw pyErrV('IndexError', 'choice from empty sequence'); return arr[Math.floor(Math.random() * arr.length)]; },
+    shuffle: (arr) => { if(!Array.isArray(arr)) throw pyErrV('TypeError', 'shuffle 需要 list'); for(let i = arr.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [arr[i], arr[j]] = [arr[j], arr[i]]; } return null; },
+    seed: () => null };
+  throw pyErrV('ImportError', '未知模块 ' + name);
+}
+function numArg(x, fn, f){
+  if(typeof x !== 'number') throw pyErrV('TypeError', 'math.' + fn + ' 需要数字参数');
+  return f(x);
+}
+function pyBuiltins(io){
+  function pyKw(args){
+    if(args.length && args[args.length-1] && args[args.length-1].__kwargs) return args.pop().__kwargs;
+    return {};
+  }
+  const store = {
+    print: (...args) => {
+      const kw = pyKw(args);
+      const sep = kw.sep !== undefined ? pyStr(kw.sep) : ' ';
+      const end = kw.end !== undefined ? pyStr(kw.end) : '\n';
+      io.w(args.map(x => pyStr(x)).join(sep) + end);
+      return null;
+    },
+    input: async (prompt) => {
+      if(prompt !== undefined && prompt !== null && prompt !== '') io.w(pyStr(prompt));
+      const line = await io.readLine();
+      return line;
+    },
+    range: (a, b, c) => {
+      let s = 1;
+      if(c !== undefined) s = c;
+      if(b === undefined){ b = a; a = 0; }
+      if(typeof a !== 'number' || typeof b !== 'number' || typeof s !== 'number') throw pyErrV('TypeError', 'range 参数必须是整数');
+      if(s === 0) throw pyErrV('ValueError', 'range() arg 3 must not be zero');
+      return {__range:{a, b, st: s}};
+    },
+    len: (v) => {
+      if(typeof v === 'string' || Array.isArray(v)) return v.length;
+      if(v && v.__tuple) return v.__tuple.length;
+      if(v && v.__range) return Math.max(0, Math.ceil((v.__range.b - v.__range.a) / v.__range.st));
+      if(v && typeof v === 'object') return Object.keys(v).length;
+      throw pyErrV('TypeError', "object of type '" + pyTypeName(v) + "' has no len()");
+    },
+    int: (v) => {
+      if(typeof v === 'number') return Math.trunc(v);
+      if(typeof v === 'string'){
+        const t = v.trim();
+        if(/^[+-]?\d+$/.test(t)) return parseInt(t, 10);
+        try{ return Math.trunc(Number(t)); }catch(e){}
+        throw pyErrV('ValueError', "invalid literal for int() with base 10: " + pyRepr(v));
+      }
+      if(v === true) return 1; if(v === false) return 0;
+      throw pyErrV('TypeError', "int() argument must be a string or a number");
+    },
+    float: (v) => {
+      const n = typeof v === 'string' ? Number(v) : (typeof v === 'number' ? v : NaN);
+      if(isNaN(n) && !(typeof v === 'string' && v.trim() === 'nan')) throw pyErrV('ValueError', 'could not convert string to float: ' + pyRepr(v));
+      return n;
+    },
+    str: (v) => v === undefined ? '' : pyStr(v),
+    bool: (v) => pyTruth(v),
+    type: (v) => "<class '" + pyTypeName(v) + "'>",
+    abs: (x) => { if(typeof x !== 'number') throw pyErrV('TypeError', 'abs() 需要数字'); return Math.abs(x); },
+    min: (...a) => { const arr = a.length === 1 && Array.isArray(a[0]) ? a[0] : a; if(!arr.length) throw pyErrV('ValueError', 'min() arg is an empty sequence'); return arr.reduce((m, x) => pyCmpOrder('<', x, m) ? x : m); },
+    max: (...a) => { const arr = a.length === 1 && Array.isArray(a[0]) ? a[0] : a; if(!arr.length) throw pyErrV('ValueError', 'max() arg is an empty sequence'); return arr.reduce((m, x) => pyCmpOrder('>', x, m) ? x : m); },
+    sum: (arr) => { if(!Array.isArray(arr)) throw pyErrV('TypeError', 'sum() 需要 list'); return arr.reduce((s, x) => typeof x === 'number' ? s + x : s, 0); },
+    sorted: (arr, kw) => {
+      if(!Array.isArray(arr)) throw pyErrV('TypeError', 'sorted() 需要 list');
+      const opt = (kw && kw.__kwargs) || {};
+      const o = arr.slice();
+      o.sort((a, b) => {
+        if(typeof a === 'number' && typeof b === 'number') return a - b;
+        if(typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
+        throw pyErrV('TypeError', "排序元素类型不一致: '" + pyTypeName(a) + "' vs '" + pyTypeName(b) + "'");
+      });
+      if(opt.reverse === true) o.reverse();
+      return o;
+    },
+    list: (v) => {
+      if(v === undefined || v === null) return [];
+      if(Array.isArray(v)) return v.slice();
+      if(typeof v === 'string') return v.split('');
+      if(v && v.__tuple) return v.__tuple.slice();
+      if(v && v.__range) return pyRangeArr(v);
+      if(v && typeof v === 'object') return Object.keys(v);
+      throw pyErrV('TypeError', "'" + pyTypeName(v) + "' object is not iterable");
+    },
+    dict: () => ({}),
+    tuple: (v) => ({__tuple: v === undefined ? [] : (Array.isArray(v) ? v.slice() : (typeof v === 'string' ? v.split('') : []))}),
+    round: (x, n) => { if(typeof x !== 'number') throw pyErrV('TypeError', 'round() 需要数字'); const m = Math.pow(10, n || 0); return Math.round(x * m) / m; },
+    reversed: (arr) => ({__tuple: (Array.isArray(arr) ? arr.slice() : String(arr).split('')).reverse()}),
+    enumerate: (arr) => { const a = Array.isArray(arr) ? arr : (typeof arr === 'string' ? arr.split('') : Object.keys(arr || {})); return a.map((x, i) => ({__tuple: [i, x]})); },
+    zip: (a1, a2) => { const x = Array.isArray(a1) ? a1 : [], y = Array.isArray(a2) ? a2 : []; const n = Math.min(x.length, y.length); const o = []; for(let i = 0; i < n; i++) o.push({__tuple: [x[i], y[i]]}); return o; },
+    ord: (c) => { if(typeof c !== 'string' || c.length !== 1) throw pyErrV('TypeError', 'ord() 需要单个字符'); return c.charCodeAt(0); },
+    chr: (n) => String.fromCharCode(n),
+    any: (arr) => arr.some(pyTruth),
+    all: (arr) => arr.every(pyTruth)
+  };
+  return store;
+}
+
+/* ---------------- 运行入口 ---------------- */
+function pyPrintTraceback(x, file, io){
+  io.e(A.red + 'Traceback (most recent call last):' + A.R + '\n');
+  io.e('  File "' + file + '", line ' + (x.__pyerr.line || PYCUR.line) + '\n');
+  io.e(A.red + x.__pyerr.type + A.R + ': ' + x.__pyerr.msg + '\n');
+}
+async function pyRun(src, opts){
+  const io = opts.io || IO;
+  const fileName = opts.fileName || '<string>';
+  PYCUR.file = fileName;
+  S.pyDepth = 0;
+  const genv = pyNewEnv(null);
+  genv.__builtins = pyBuiltins(io);
+  try{
+    const prog = pyParse(src);
+    await pyExecBlock(prog.stmts, genv);
+    return {code: 0, genv};
+  }catch(x){
+    if(x && x.__pyerr){ pyPrintTraceback(x, fileName, io); return {code: 1, genv}; }
+    if(x && x.__ctrl){ io.e(A.red + 'SyntaxError' + A.R + ": 'break'/'return' 出现在循环外\n"); return {code: 1, genv}; }
+    io.e('python3: 内部错误: ' + (x && x.message || x) + '\n');
+    return {code: 1, genv};
+  }
+}
+async function pyReplLineLegacy(line){
+  const io = IO;
+  if(!S.pySession) S.pySession = {genv: pyNewEnv(null), __builtins: null};
+  const sess = S.pySession;
+  if(!sess.genv.__builtins) sess.genv.__builtins = pyBuiltins(io);
+  try{
+    const prog = pyParse(line);
+    for(const st of prog.stmts){
+      PYCUR.line = st.line || 1;
+      if(st.t === 'expr'){
+        const v = await pyEval(st.e, sess.genv);
+        if(v !== null && v !== undefined) io.w(pyRepr(v) + '\n');
+      } else {
+        await pyExec(st, sess.genv);
+      }
+    }
+  }catch(x){
+    if(x && x.__pyerr) pyPrintTraceback(x, '<stdin>', io);
+    else io.e('python3: 内部错误: ' + (x && x.message || x) + '\n');
+  }
+}
+async function pyReplExecReal(code){
+  const io = IO;
+  const r = await Runtimes.run('pyexpr', {code, stdin: getStdinText()});
+  if(r.fallback){
+    io.e(A.gray + '[' + r.reason + ' — REPL 已回退到内置模拟 (仅单行)]' + A.R + '\n');
+    const sess = S.pySession;
+    if(!sess.genv) sess.genv = pyNewEnv(null);
+    for(const l of code.split('\n')){
+      const t = l.trim();
+      if(t && !t.endsWith(':')) await pyReplLineLegacy(t);
+    }
+    return;
+  }
+  if(r.stopped){ S.repl = null; S.pySession = null; io.w('^C (已终止)\n'); return; }
+  if(!r.ok) io.w(A.gray + '(输入 exit() 退出)' + A.R + '\n');
+}
+async function pyReplLine(line){
+  const io = IO;
+  if(line === 'exit()' || line === 'quit()'){
+    S.repl = null; S.pySession = null;
+    io.w(A.gray + '(已退出 Python REPL)' + A.R + '\n');
+    return;
+  }
+  if(!S.pySession) S.pySession = {pending: [], genv: pyNewEnv(null)};
+  const sess = S.pySession;
+  if(!sess.pending) sess.pending = [];
+  if(sess.pending.length){
+    // 多行续行模式: 空行结束并执行整块
+    if(line === ''){
+      const block = sess.pending.join('\n');
+      sess.pending = [];
+      await pyReplExecReal(block);
+    } else {
+      sess.pending.push(line);
+    }
+    return;
+  }
+  if(/:\s*(#.*)?$/.test(line)){ sess.pending = [line]; return; }
+  await pyReplExecReal(line);
+}
+def('python3', '真实运行 Python: python3 FILE.py (Pyodide/CPython) | python3 (REPL) | python3 -V', async (a, io) => {
+  if(!a.length){
+    S.repl = 'py';
+    S.pySession = {pending: [], genv: pyNewEnv(null)};
+    io.w(A.bwhite + 'Python 3.12 (CPython · Pyodide WASM · 真实运行)' + A.R + ' — exit() 退出;\n行尾以 : 结尾进入续行, 空行执行整块 (支持 def/class/try)\n');
+    return 0;
+  }
+  if(a[0] === '-V' || a[0] === '--version'){
+    io.w('Python 3.12.4 (Pyodide · 真实 CPython WASM)\n离线回退: 内置模拟解释器 (常用语法子集)\n');
+    return 0;
+  }
+  const f = a.find(x => !x.startsWith('-')) || a[0];
+  const src = FS.read(f, S.cwd);
+  if(src === null){ io.e("python3: can't open file '" + f + "': 没有那个文件或目录\n"); return 2; }
+  const pyArgs = [FS.norm(f, S.cwd).split('/').pop()].concat(a.filter(x => !x.startsWith('-')).slice(1));
+  const r = await Runtimes.run('pyfile', {code: src, stdin: getStdinText(), argv: pyArgs});
+  if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+  io.e(A.gray + '[' + r.reason + ' — 已回退到内置模拟解释器]' + A.R + '\n');
+  const rr = await pyRun(src, {io, fileName: FS.norm(f, S.cwd).split('/').pop()});
+  return rr.code;
+});
+def('python', 'python3 的等价别名', async (a, io) => CMDS.python3.fn(a, io));
+
+/* ============================================================
+ * Go 子集解释器 (假模拟)
+ * 支持: package main / import fmt,math,strings,strconv / func / var,const,:= /
+ *       if-else / for(三种形式+range) / switch / fmt.Print* / 切片 / map / 多返回值
+ * 不支持: goroutine/chan/指针/struct/interface/自定义类型 (会明确报编译错误)
+ * ============================================================ */
+function goTok(src){
+  const toks = [];
+  let line = 1, col = 1, i = 0;
+  const colOf = (n) => col;
+  function adv(ch, n){
+    if(ch === '\n'){ line++; col = 1; } else col += (n || 1);
+    i += (n || 1);
+  }
+  while(i < src.length){
+    const c = src[i];
+    if(c === '\n'){ adv(c); continue; }
+    if(c === ' ' || c === '\t' || c === '\r'){ adv(c); continue; }
+    if(c === '/' && src[i+1] === '/'){ while(i < src.length && src[i] !== '\n') i++; continue; }
+    if(c === '/' && src[i+1] === '*'){
+      const sl = line, sc = col + 1;
+      let j = i + 2;
+      while(j < src.length && !(src[j] === '*' && src[j+1] === '/')){ if(src[j] === '\n'){ line++; col = 1; } j++; col = 1; }
+      if(j >= src.length) throw {__goerr:{msg:'注释未闭合', line: sl, col: sc}};
+      i = j + 2;
+      continue;
+    }
+    const startCol = col, startLine = line;
+    let strM = null;
+    if(c === '"') strM = /^"((?:[^"\\\n]|\\.)*)"/.exec(src.slice(i));
+    else if(c === '`') strM = /^`([^`]*)`/.exec(src.slice(i));
+    if(strM){
+      const v = strM[2] !== undefined ? strM[2] : strM[1].replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      toks.push({k:'str', v, line: startLine, col: startCol});
+      adv(c, strM[0].length);
+      continue;
+    }
+    const numM = c >= '0' && c <= '9' ? /^(\d+\.?\d*(?:[eE][+-]?\d+)?|0[xX][0-9a-fA-F]+)/.exec(src.slice(i)) : null;
+    if(numM){ toks.push({k:'num', v:numM[0], line: startLine, col: startCol}); adv(c, numM[0].length); continue; }
+    const nmM = /^[A-Za-z_]\w*/.exec(src.slice(i));
+    if(nmM){ toks.push({k:'name', v:nmM[0], line: startLine, col: startCol}); adv(c, nmM[0].length); continue; }
+    let op = null;
+    for(const o of [':=','...','==','!=','<=','>=','&&','||','++','--','+=','-=','*=','/=','<<','>>','<-'])
+      if(src.startsWith(o, i)){ op = o; break; }
+    if(op){ toks.push({k:'op', v:op, line: startLine, col: startCol}); adv(c, op.length); continue; }
+    toks.push({k:'op', v:c, line: startLine, col: startCol});
+    adv(c);
+  }
+  return toks;
+}
+const GO_PKGS = ['fmt', 'math', 'strings', 'strconv'];
+const GO_UNSP = /\b(go\s+\w+\(|chan|<-|go func|defer |select|struct\s*\{|interface|type\s+\w+\s+|func\s*\(|\.\.\.)/;
+
+function goParse(src){
+  const toks = goTok(src);
+  let p = 0;
+  const peek = () => toks[p];
+  const at = (k, v) => { const t = toks[p]; return !!t && t.k === k && (v === undefined || t.v === v); };
+  const next = () => toks[p++];
+  const err = (msg, t) => { throw {__goerr:{msg, line: t ? t.line : (peek() ? peek().line : 1), col: t ? t.col : (peek() ? peek().col : 1)}}; };
+  const isTypeKw = (v) => ['int','int64','int32','float64','float32','string','bool','byte','uint','uint64','rune','error','any','complex128'].includes(v) || v.endsWith('.Duration') || v === 'time.Duration';
+
+  function consumeType(){
+    const t = peek();
+    if(!t) err('类型声明意外结束', t);
+    if(at('op', '[')){
+      next();
+      if(at('op', ']')) next();
+      else err('模拟器不支持: 定长数组 [N]T', t);
+      if(at('name') || at('op', '*')) consumeType();
+      return;
+    }
+    if(at('name', 'map')){
+      next();
+      if(!at('op', '[')) err('map 缺少 [', t);
+      next(); consumeType();
+      if(!at('op', ']')) err('map 缺少 ]', t);
+      next(); consumeType();
+      return;
+    }
+    if(at('op', '*')) err('模拟器不支持: 指针类型', t);
+    if(at('name')){
+      next();
+      if(at('op', '.')){ next(); if(at('name')) next(); }
+      if(at('op', '[')) err('模拟器不支持: 泛型类型', t);
+      return;
+    }
+    err('无法解析类型 ' + (t.v || ''), t);
+  }
+
+  function parseBlock(){
+    if(!at('op', '{')) err('缺少 "{"', peek());
+    next();
+    const body = [];
+    while(!at('op', '}')){
+      if(p >= toks.length) err('缺少 "}"', peek());
+      if(at('op', ';')){ next(); continue; }
+      body.push(parseStmt());
+    }
+    next();
+    return body;
+  }
+
+  function parseParams(){
+    const params = [];
+    while(!at('op', ')')){
+      if(at('name')){
+        const n1 = next();
+        if(at('name')){ // name Type
+          const tn = next().v;
+          if(at('op', ',')){ next(); }
+          params.push({name: n1.v});
+          // 同类型连续参数 a, b int → 已在上层处理
+          continue;
+        }
+        // 无名参数 Type
+        p = p - 1;
+        consumeType();
+        params.push({name: '_anon' + params.length});
+        if(at('op', ',')) next();
+        continue;
+      }
+      consumeType();
+      params.push({name: '_anon' + params.length});
+      if(at('op', ',')) next();
+    }
+    next();
+    return params;
+  }
+
+  function parseSimpleStmt(){
+    // var/const/:=/assign/incdec/expr — 返回语句节点 (不含 return/break/continue/if/for)
+    const t = peek();
+    const ln = t ? t.line : 1;
+    if(at('name', 'var')){
+      next();
+      if(!at('name')) err('var 缺少变量名', t);
+      const name = next().v;
+      let ty = null;
+      if(at('name') || at('op', '[') || (at('name', 'map'))) { if(!at('op', '=') && !at('op', ':')){ ty = peek().v; consumeType(); } }
+      let e = null;
+      if(at('op', '=')){ next(); e = parseExpr(); }
+      return {t:'gvar', name, ty, e, line: ln};
+    }
+    if(at('name', 'const')){
+      next();
+      if(!at('name')) err('const 缺少名称', t);
+      const name = next().v;
+      if(at('name')) consumeType();
+      if(!at('op', '=')) err('const 缺少 =', t);
+      next();
+      return {t:'gconst', name, e: parseExpr(), line: ln};
+    }
+    // 尝试 name[,name] := expr
+    if(at('name')){
+      const save = p;
+      const names = [next().v];
+      while(at('op', ',')){ next(); if(!at('name')) err('无效的赋值列表', t); names.push(next().v); }
+      if(at('op', ':=')){
+        next();
+        if(at('kw', undefined) && at('name', 'range') === false && at('name', 'func')) err('模拟器不支持: 函数字面量', t);
+        return {t:'gshort', names, e: parseExpr(), line: ln};
+      }
+      if(at('op', '=') || at('op', '+=') || at('op', '-=') || at('op', '*=') || at('op', '/=')){
+        const op = next().v;
+        return {t:'gassign', names, op, e: parseExpr(), line: ln};
+      }
+      p = save; // 回退, 走表达式路径
+    }
+    // 自增/自减
+    if(at('name') || at('op', '(') === false){
+      const save2 = p;
+      const e = parseExpr();
+      if(at('op', '++') || at('op', '--')){
+        const op = next().v;
+        return {t:'ginc', e, op, line: ln};
+      }
+      // 普通赋值 target[index] = / target.field = ?
+      if(at('op', '=') || at('op', '+=') || at('op', '-=') || at('op', '*=') || at('op', '/=')){
+        const op = next().v;
+        return {t:'gassignIdx', target: e, op, e: parseExpr(), line: ln};
+      }
+      p = save2;
+    }
+    return {t:'gexpr', e: parseExpr(), line: ln};
+  }
+
+  function parseStmt(){
+    const t = peek();
+    if(!t) err('意外的语句结束', t);
+    const ln = t.line;
+    if(at('name', 'return')){
+      next();
+      const vals = [];
+      if(!at('op', '}') && !at('op', ';') && !at('op', ')')){
+        vals.push(parseExpr());
+        while(at('op', ',')){ next(); vals.push(parseExpr()); }
+      }
+      return {t:'greturn', vals, line: ln};
+    }
+    if(at('name', 'break')){ next(); return {t:'gbreak', line: ln}; }
+    if(at('name', 'continue')){ next(); return {t:'gcontinue', line: ln}; }
+    if(at('name', 'fallthrough')) err('模拟器不支持: fallthrough', t);
+    if(at('name', 'if')){
+      next();
+      // init 语句检测
+      const save = p;
+      let init = null;
+      try{
+        const st = parseSimpleStmt();
+        if(at('op', ';')){ next(); init = st; }
+        else p = save;
+      }catch(e){ p = save; if(e && e.__goerr) throw e; }
+      const cond = parseExpr();
+      const body = parseBlock();
+      let orelse = null;
+      if(at('name', 'else')){
+        next();
+        if(at('name', 'if')){ orelse = [parseStmt()]; }
+        else orelse = parseBlock();
+      }
+      return {t:'gif', init, cond, body, orelse, line: ln};
+    }
+    if(at('name', 'for')){
+      next();
+      if(at('op', '{')) return {t:'gfor', kind:'inf', body: parseBlock(), line: ln};
+      const save = p;
+      // range 形式
+      try{
+        const names = [];
+        if(at('name')){ names.push(next().v); while(at('op', ',')){ next(); names.push(next().v); } }
+        if((at('op', ':=') || at('op', '=')) && peek2() && peek2().v === 'range'){
+          next();
+          const hasDecl = toks[p-1].v === ':=';
+          next(); // range
+          const iter = parseExpr();
+          const body = parseBlock();
+          return {t:'gforrange', names, hasDecl, iter, body, line: ln};
+        }
+        p = save;
+      }catch(e){ p = save; if(e && e.__goerr && !/无效|意外的/.test(e.__goerr.msg)) throw e; }
+      // 经典三段 / 条件式
+      let init = null, cond = null, post = null;
+      if(!at('op', ';')){
+        init = parseSimpleStmt();
+        if(at('op', ';')){
+          next();
+          if(!at('op', ';')) cond = parseExpr();
+          if(!at('op', ';')) err('for 缺少第二个 ";"', peek());
+          next();
+          if(!at('op', '{')) post = parseSimpleStmt();
+        } else {
+          cond = init.t === 'gexpr' ? init.e : null;
+          if(cond === null) err('for 条件无效', t);
+          init = null;
+        }
+      } else { next(); if(!at('op', ';')) cond = parseExpr(); if(!at('op', ';')) err('for 缺少第二个 ";"', peek()); next(); if(!at('op', '{')) post = parseSimpleStmt(); }
+      const body = parseBlock();
+      return {t:'gfor', kind:'classic', init, cond, post, body, line: ln};
+    }
+    if(at('name', 'switch')){
+      next();
+      let sv = null;
+      if(!at('op', '{')) sv = parseExpr();
+      if(!at('op', '{')) err('switch 缺少 {', t);
+      next();
+      const cases = [];
+      let curCase = null;
+      while(!at('op', '}')){
+        if(p >= toks.length) err('switch 缺少 }', t);
+        if(at('name', 'case')){
+          if(curCase) cases.push(curCase);
+          const ct = next();
+          const vals = [parseExpr()];
+          while(at('op', ',')){ next(); vals.push(parseExpr()); }
+          if(!at('op', ':')) err('case 缺少 ":"', ct);
+          next();
+          curCase = {vals, body: [], line: ct.line};
+          continue;
+        }
+        if(at('name', 'default')){
+          if(curCase) cases.push(curCase);
+          const dt = next();
+          if(!at('op', ':')) err('default 缺少 ":"', dt);
+          next();
+          curCase = {vals: null, body: [], line: dt.line};
+          continue;
+        }
+        if(at('op', ';')){ next(); continue; }
+        if(!curCase) err('switch 语句出现在 case 之外', t);
+        curCase.body.push(parseStmt());
+      }
+      next();
+      if(curCase) cases.push(curCase);
+      return {t:'gswitch', sv, cases, line: ln};
+    }
+    if(at('name', 'var') || at('name', 'const') || (at('name') && !['return','if','for','switch','break','continue','func','go','defer','range','map','chan','struct','interface','type','package','import'].includes(peek().v) && toks[p+1] && toks[p+1].k === 'name' && !at('op','.') === false)){
+      // 顶层/块内 var/const
+      return parseSimpleStmt();
+    }
+    if(at('name', 'func')) err('模拟器不支持: 函数字面量/闭包', t);
+    if(at('name', 'go') || at('name', 'defer') || at('name', 'chan') || at('name', 'select') || at('name', 'struct') || at('name', 'interface') || at('name', 'type')){
+      err('模拟器不支持: ' + t.v + ' (仅支持常用语法子集)', t);
+    }
+    return parseSimpleStmt();
+  }
+  function peek2(){ return toks[p+1]; }
+
+  function parseExpr(){ return goOr(); }
+  function goOr(){
+    let l = goAnd();
+    while(at('op', '||')){ next(); l = {t:'gor', l, r: goAnd()}; }
+    return l;
+  }
+  function goAnd(){
+    let l = goNot();
+    while(at('op', '&&')){ next(); l = {t:'gand', l, r: goNot()}; }
+    return l;
+  }
+  function goNot(){
+    if(at('op', '!')){ next(); return {t:'gnot', e: goNot()}; }
+    return goCmp();
+  }
+  function goCmp(){
+    const l = goAdd();
+    if(at('op','==')||at('op','!=')||at('op','<')||at('op','>')||at('op','<=')||at('op','>=')){
+      const op = next().v;
+      return {t:'gcmp', op, l, r: goAdd()};
+    }
+    return l;
+  }
+  function goAdd(){
+    let l = goMul();
+    while(at('op', '+') || at('op', '-')){
+      const op = next().v;
+      l = {t:'gbin', op, l, r: goMul()};
+    }
+    return l;
+  }
+  function goMul(){
+    let l = goUnary();
+    while(at('op', '*') || at('op', '/') || at('op', '%')){
+      const op = next().v;
+      l = {t:'gbin', op, l, r: goUnary()};
+    }
+    return l;
+  }
+  function goUnary(){
+    if(at('op', '-') || at('op', '!') || at('op', '+')){
+      const op = next().v;
+      return {t:'gunary', op, e: goUnary()};
+    }
+    if(at('op', '&') || at('op', '<-')) err('模拟器不支持: 指针/channel', peek());
+    return goPostfix();
+  }
+  function goPostfix(){
+    let e = goAtom();
+    for(;;){
+      if(at('op', '(')){
+        next();
+        const args = [];
+        while(!at('op', ')')){
+          args.push(parseExpr());
+          if(at('op', ',')) next();
+        }
+        next();
+        e = {t:'gcall', fn:e, args};
+        continue;
+      }
+      if(at('op', '[')){
+        next();
+        let idx = parseExpr();
+        if(at('op', ':')){
+          next();
+          let hi = null;
+          if(!at('op', ']')) hi = parseExpr();
+          if(!at('op', ']')) err('切片只支持 [i:j]', peek());
+          next();
+          e = {t:'gslice', obj:e, lo:idx, hi};
+          continue;
+        }
+        if(!at('op', ']')) err('缺少 "]"', peek());
+        next();
+        e = {t:'gindex', obj:e, idx};
+        continue;
+      }
+      if(at('op', '.')){
+        next();
+        if(!at('name')) err('缺少成员名', peek());
+        const name = next().v;
+        e = {t:'gsel', obj:e, name};
+        continue;
+      }
+      if(at('op', '++') || at('op', '--')){ const op = next().v; e = {t:'gincPost', e, op}; continue; }
+      break;
+    }
+    return e;
+  }
+  function goAtom(){
+    const t = peek();
+    if(!t) err('表达式意外结束', t);
+    if(t.k === 'num'){ next(); return {t:'gnum', v:Number(t.v)}; }
+    if(t.k === 'str'){ next(); return {t:'gstr', v:t.v}; }
+    if(t.k === 'name'){
+      if(['func','chan','go','defer','select','struct','interface','type','map'].includes(t.v) && t.v === 'map'){
+        // map[K]V{...} 字面量
+        next();
+        if(!at('op', '[')) err('map 缺少 [', t);
+        next(); consumeType();
+        if(!at('op', ']')) err('map 缺少 ]', t);
+        next(); consumeType();
+        return goMapLit();
+      }
+      if(['if','for','switch','return','func','go','defer','chan','select','struct','interface','type'].includes(t.v))
+        err('意外的关键字 ' + t.v, t);
+      if(t.v === 'true'){ next(); return {t:'gnum', v:true}; }
+      if(t.v === 'false'){ next(); return {t:'gnum', v:false}; }
+      if(t.v === 'nil'){ next(); return {t:'gnil'}; }
+      next();
+      return {t:'gname', name:t.v, line: t.line, col: t.col};
+    }
+    if(t.k === 'op' && t.v === '('){
+      next();
+      const e = parseExpr();
+      if(at('op', ',')) err('模拟器不支持: 括号内逗号表达式', t);
+      if(!at('op', ')')) err('缺少 ")"', t);
+      next();
+      return e;
+    }
+    if(t.k === 'op' && t.v === '['){
+      // []T{...} 切片字面量
+      next();
+      if(!at('op', ']')) err('模拟器仅支持 []T{...} 切片字面量', t);
+      next();
+      consumeType();
+      return goSliceLit();
+    }
+    err('意外的记号 \'' + (t.v || t.k) + '\'', t);
+  }
+  function goSliceLit(){
+    if(!at('op', '{')) err('缺少 "{"', peek());
+    next();
+    const items = [];
+    while(!at('op', '}')){
+      items.push(parseExpr());
+      if(at('op', ',')) next();
+    }
+    next();
+    return {t:'gsl', items};
+  }
+  function goMapLit(){
+    if(!at('op', '{')) err('缺少 "{"', peek());
+    next();
+    const pairs = [];
+    while(!at('op', '}')){
+      const k = parseExpr();
+      if(!at('op', ':')) err('map 字面量缺少 ":"', peek());
+      next();
+      const v = parseExpr();
+      pairs.push([k, v]);
+      if(at('op', ',')) next();
+    }
+    next();
+    return {t:'gmap', pairs};
+  }
+
+  /* 顶层: package / import / func / var / const */
+  const funcs = [], globals = [];
+  let imported = [];
+  if(!at('name', 'package')) err(' expected \'package\', found ' + (peek() ? '\'' + peek().v + '\'' : 'EOF'), peek());
+  next();
+  if(!at('name')) err('package 缺少名称', peek());
+  const pkgName = next().v;
+  if(pkgName !== 'main') err('模拟器要求 package main', toks[p-1]);
+  while(p < toks.length){
+    if(at('op', ';')){ next(); continue; }
+    if(at('name', 'import')){
+      const it = next();
+      if(at('op', '(')){
+        next();
+        while(!at('op', ')')){
+          if(at('str')){ const nm = next().v; if(!GO_PKGS.includes(nm)) err('模拟不支持导入包 "' + nm + '" (仅支持 ' + GO_PKGS.join(' ') + ')', it); imported.push(nm); }
+          else if(at('name')){ const nm = next().v; if(!GO_PKGS.includes(nm)) err('模拟不支持导入包 ' + nm, it); imported.push(nm); }
+          else err('import 列表无效', it);
+        }
+        next();
+      } else if(at('str')){
+        const nm = next().v;
+        if(!GO_PKGS.includes(nm)) err('模拟不支持导入包 "' + nm + '" (仅支持 ' + GO_PKGS.join(' ') + ')', it);
+        imported.push(nm);
+      } else err('import 无效', it);
+      continue;
+    }
+    if(at('name', 'func')){
+      const ft = next();
+      if(!at('name')) err('func 缺少函数名', ft);
+      const name = next().v;
+      if(name === 'init') err('模拟器不支持: init() 函数', ft);
+      if(!at('op', '(')) err('func 缺少参数列表', ft);
+      next();
+      const params = parseParams();
+      // 返回值 (类型或 (类型列表)) — 记录数量用于多返回值
+      let rets = 0;
+      if(at('op', '(')){
+        next();
+        while(!at('op', ')')){ consumeType(); rets++; if(at('name') && !at('op', ')')){ /* 具名返回值 */ } if(at('op', ',')) next(); }
+        next();
+      } else if(at('name') || at('op', '[')){
+        consumeType(); rets = 1;
+      }
+      const body = parseBlock();
+      funcs.push({name, params, rets, body, line: ft.line});
+      continue;
+    }
+    if(at('name', 'var') || at('name', 'const')){
+      globals.push(parseStmt());
+      continue;
+    }
+    if(at('name', 'type')) err('模拟器不支持: type 自定义类型', peek());
+    err('意外的顶层声明 \'' + (peek() ? peek().v : 'EOF') + '\'', peek());
+  }
+  /* 编译期未定义符号检查 (模拟 go build 语义) */
+  const GO_BUILTINS = new Set(['len','append','make','cap','panic','print','println','true','false','nil',
+    'iota','_','min','max','new','delete','copy','recover','complex','real','imag']);
+  const topNames = [];
+  for(const st of globals){
+    if(st.t === 'gvar' || st.t === 'gconst') topNames.push(st.name);
+  }
+  function goCheckExpr(e, declared){
+    if(!e || typeof e !== 'object') return;
+    switch(e.t){
+      case 'gname':
+        if(!declared.has(e.name)) err('undefined: ' + e.name, e);
+        return;
+      case 'gcall': goCheckExpr(e.fn, declared); (e.args || []).forEach(a => goCheckExpr(a, declared)); return;
+      case 'gsel': goCheckExpr(e.obj, declared); return;
+      case 'gindex': goCheckExpr(e.obj, declared); goCheckExpr(e.idx, declared); return;
+      case 'gslice': goCheckExpr(e.obj, declared); if(e.lo) goCheckExpr(e.lo, declared); if(e.hi) goCheckExpr(e.hi, declared); return;
+      case 'gsl': (e.items || []).forEach(x => goCheckExpr(x, declared)); return;
+      case 'gmap': (e.pairs || []).forEach(([k, v]) => { goCheckExpr(k, declared); goCheckExpr(v, declared); }); return;
+      case 'gor': case 'gand': case 'gbin': case 'gcmp': goCheckExpr(e.l, declared); goCheckExpr(e.r, declared); return;
+      case 'gnot': case 'gunary': goCheckExpr(e.e, declared); return;
+    }
+  }
+  function goCheckStmt(st, declared){
+    switch(st.t){
+      case 'gvar': case 'gconst': goCheckExpr(st.e, declared); declared.add(st.name); return;
+      case 'gshort': goCheckExpr(st.e, declared); st.names.forEach(n => declared.add(n)); return;
+      case 'gassign': goCheckExpr(st.e, declared); return;
+      case 'gassignIdx': goCheckExpr(st.target, declared); goCheckExpr(st.e, declared); return;
+      case 'ginc': case 'gincPost': goCheckExpr(st.e, declared); return;
+      case 'gexpr': goCheckExpr(st.e, declared); return;
+      case 'gif': {
+        if(st.init) goCheckStmt(st.init, declared);
+        goCheckExpr(st.cond, declared);
+        const d2 = new Set(declared);
+        goCheckBlock(st.body, d2);
+        (st.orelse || []).forEach(s => goCheckStmt(s, d2));
+        return;
+      }
+      case 'gfor': {
+        const d2 = new Set(declared);
+        if(st.kind === 'classic'){
+          if(st.init) goCheckStmt(st.init, d2);
+          if(st.cond) goCheckExpr(st.cond, d2);
+          if(st.post) goCheckStmt(st.post, d2);
+        }
+        goCheckBlock(st.body, d2);
+        return;
+      }
+      case 'gforrange': {
+        goCheckExpr(st.iter, declared);
+        const d2 = new Set(declared);
+        (st.names || []).forEach(n => d2.add(n));
+        goCheckBlock(st.body, d2);
+        return;
+      }
+      case 'gswitch': {
+        if(st.sv) goCheckExpr(st.sv, declared);
+        for(const c of st.cases){
+          const d2 = new Set(declared);
+          (c.vals || []).forEach(v => goCheckExpr(v, d2));
+          goCheckBlock(c.body, d2);
+        }
+        return;
+      }
+      case 'greturn': (st.vals || []).forEach(v => goCheckExpr(v, declared)); return;
+    }
+  }
+  function goCheckBlock(body, declared){ (body || []).forEach(s => goCheckStmt(s, declared)); }
+  for(const fn of funcs){
+    const declared = new Set([...GO_BUILTINS, ...funcs.map(f => f.name), ...(imported || []), ...topNames]);
+    for(const pm of fn.params) declared.add(pm.name);
+    goCheckBlock(fn.body, declared);
+  }
+  if(!funcs.some(f => f.name === 'main'))
+    err('function main is undeclared in the main package', toks[0]);
+  return {funcs, globals, imported, pkgName};
+}
+
+/* ---------------- Go 求值器 ---------------- */
+function goNewEnv(parent){ const e = Object.create(null); e.__parent = parent || null; return e; }
+function goGet(name, env, genv){
+  let e = env;
+  while(e){
+    if(name in e) return e[name];
+    e = e.__parent;
+  }
+  if(genv && name in genv) return genv[name];
+  throw {__panic:{msg:'undefined: ' + name, line: GOLOC.line}};
+}
+function goTypeName(v){
+  if(v === null || v === undefined) return 'nil';
+  if(typeof v === 'boolean') return 'bool';
+  if(typeof v === 'number') return Number.isInteger(v) ? 'int' : 'float64';
+  if(typeof v === 'string') return 'string';
+  if(Array.isArray(v)) return 'slice';
+  if(v && v.__gofn) return 'func';
+  if(typeof v === 'object') return 'map';
+  return 'value';
+}
+function goStr(v){
+  if(v === null || v === undefined) return '<nil>';
+  if(v === true) return 'true';
+  if(v === false) return 'false';
+  if(typeof v === 'number') return String(v);
+  if(typeof v === 'string') return v;
+  if(Array.isArray(v)) return '[' + v.map(goStr).join(' ') + ']';
+  if(v && v.__gofn) return String(v.__gofn.name || 'func');
+  if(typeof v === 'object') return 'map[' + Object.keys(v).map(k => k + ':' + goStr(v[k])).join(' ') + ']';
+  return String(v);
+}
+function goEq(a, b){
+  if(a === b) return true;
+  if(a === null || b === null) return false;
+  if(typeof a === 'number' && typeof b === 'number') return a === b;
+  if(Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => goEq(x, b[i]));
+  return false;
+}
+function goSprintf(fmt, args){
+  let out = '', ai = 0, i = 0;
+  while(i < fmt.length){
+    const c = fmt[i];
+    if(c !== '%'){ out += c; i++; continue; }
+    i++;
+    if(fmt[i] === '%'){ out += '%'; i++; continue; }
+    // 宽度/精度
+    let spec = '';
+    while(i < fmt.length && /[\d.+#\- ]/.test(fmt[i])){ spec += fmt[i]; i++; }
+    const verb = fmt[i];
+    if(verb === undefined) break;
+    i++;
+    const v = args[ai++];
+    const prec = /^\.(\d+)/.exec(spec);
+    let s;
+    switch(verb){
+      case 'v': s = goStr(v); break;
+      case 'd': {
+        if(typeof v !== 'number') throw {__panic:{msg:"%!d(string=" + goStr(v) + ")", line: GOLOC.line}};
+        s = String(Math.trunc(v));
+        break;
+      }
+      case 's': s = typeof v === 'string' ? v : goStr(v); break;
+      case 'f': case 'F': {
+        if(typeof v !== 'number') throw {__panic:{msg:'%f 需要数字参数', line: GOLOC.line}};
+        s = prec ? v.toFixed(Number(prec[1])) : v.toFixed(6);
+        break;
+      }
+      case 't': s = v ? 'true' : 'false'; break;
+      case 'q': s = '"' + (typeof v === 'string' ? v : goStr(v)) + '"'; break;
+      case 'c': s = String.fromCharCode(v); break;
+      case 'x': s = typeof v === 'number' ? Math.trunc(v).toString(16) : ''; break;
+      case 'T': s = goTypeName(v); break;
+      default: s = '%!' + verb + '(' + goStr(v) + ')';
+    }
+    const wm = /^(\d+)/.exec(spec);
+    if(wm && !prec) s = s.padStart(Number(wm[1]));
+    out += s;
+  }
+  return out;
+}
+function goZero(ty){
+  if(/string/.test(ty)) return '';
+  if(/bool/.test(ty)) return false;
+  if(/int|float|byte|rune|uint/.test(ty)) return 0;
+  if(/^\[\]/.test(ty)) return [];
+  if(/^map/.test(ty)) return Object.create(null);
+  return null;
+}
+const GOLOC = {line: 1};
+
+async function goCall(fn, args){
+  if(typeof fn === 'function') return await fn.apply(null, args);
+  if(fn && fn.__gofn){
+    const f = fn.__gofn;
+    if(S.pyDepth++ > 150){ S.pyDepth--; throw {__panic:{msg:'调用深度超过模拟限制', line: GOLOC.line}}; }
+    try{
+      const env = goNewEnv(f.env);
+      for(let i = 0; i < f.params.length; i++){
+        if(i < args.length) env[f.params[i].name] = args[i];
+        else throw {__panic:{msg:'参数数量不匹配', line: GOLOC.line}};
+      }
+      if(args.length > f.params.length) throw {__panic:{msg:'参数数量不匹配', line: GOLOC.line}};
+      try{ await goExecBlock(f.body, env, f.genv); }
+      catch(x){
+        if(x && x.__ctrl === 'greturn') return x.v;
+        throw x;
+      }
+      return null;
+    } finally { S.pyDepth--; }
+  }
+  throw {__panic:{msg:'not callable: ' + goStr(fn), line: GOLOC.line}};
+}
+async function goEval(e, env, genv){
+  switch(e.t){
+    case 'gnum': return e.v;
+    case 'gstr': return e.v;
+    case 'gname': return goGet(e.name, env, genv);
+    case 'gor': { const l = await goEval(e.l, env, genv); return goTruth(l) ? true : goTruth(await goEval(e.r, env, genv)); }
+    case 'gand': { const l = await goEval(e.l, env, genv); return !goTruth(l) ? false : goTruth(await goEval(e.r, env, genv)); }
+    case 'gnot': return !goTruth(await goEval(e.e, env, genv));
+    case 'gunary': { const v = await goEval(e.e, env, genv); if(e.op === '-') return -v; if(e.op === '+') return v; throw {__panic:{msg:'无效运算符', line: GOLOC.line}}; }
+    case 'gbin': return goBinop(e.op, await goEval(e.l, env, genv), await goEval(e.r, env, genv));
+    case 'gcmp': {
+      const a = await goEval(e.l, env, genv), b = await goEval(e.r, env, genv);
+      switch(e.op){
+        case '==': return goEq(a, b);
+        case '!=': return !goEq(a, b);
+        case '<': case '>': case '<=': case '>=':
+          if(typeof a === 'number' && typeof b === 'number' || typeof a === 'string' && typeof b === 'string')
+            return e.op === '<' ? a < b : e.op === '>' ? a > b : e.op === '<=' ? a <= b : a >= b;
+          throw {__panic:{msg:"mismatched types " + goTypeName(a) + " and " + goTypeName(b), line: GOLOC.line}};
+      }
+    }
+    case 'gcall': return await goCallNode(e, env, genv);
+    case 'gsel': {
+      const obj = await goEval(e.obj, env, genv);
+      return goSel(obj, e.name);
+    }
+    case 'gindex': {
+      const obj = await goEval(e.obj, env, genv);
+      const idx = await goEval(e.idx, env, genv);
+      return goIndex(obj, idx);
+    }
+    case 'gslice': {
+      const obj = await goEval(e.obj, env, genv);
+      const lo = e.lo ? await goEval(e.lo, env, genv) : 0;
+      const hi = e.hi ? await goEval(e.hi, env, genv) : (typeof obj === 'string' ? obj.length : obj.length);
+      if(typeof obj !== 'string' && !Array.isArray(obj)) throw {__panic:{msg:'cannot slice ' + goTypeName(obj), line: GOLOC.line}};
+      return obj.slice(lo, hi);
+    }
+    case 'gsl': {
+      const o = [];
+      for(const it of e.items) o.push(await goEval(it, env, genv));
+      return o;
+    }
+    case 'gmap': {
+      const o = Object.create(null);
+      for(const [k, v] of e.pairs){
+        const kv = await goEval(k, env, genv);
+        o[String(typeof kv === 'string' ? kv : goStr(kv))] = await goEval(v, env, genv);
+      }
+      return o;
+    }
+    case 'gincPost': {
+      if(e.e.t === 'gname'){
+        const cur = goGet(e.e.name, env, genv);
+        env[e.e.name] = e.op === '++' ? cur + 1 : cur - 1;
+        return cur;
+      }
+      if(e.e.t === 'gindex'){
+        const obj = await goEval(e.e.obj, env, genv);
+        const idx = await goEval(e.e.idx, env, genv);
+        const cur = goIndex(obj, idx);
+        goIndexSet(obj, idx, e.op === '++' ? cur + 1 : cur - 1);
+        return cur;
+      }
+      throw {__panic:{msg:'++/-- 目标无效', line: GOLOC.line}};
+    }
+    case 'gnil': return null;
+  }
+  throw {__panic:{msg:'内部: 未知表达式节点 ' + e.t, line: GOLOC.line}};
+}
+function goTruth(v){ return !(v === null || v === undefined || v === false || v === 0 || v === ''); }
+function goBinop(op, a, b){
+  if(op === '+'){
+    if(typeof a === 'number' && typeof b === 'number') return a + b;
+    if(typeof a === 'string' && typeof b === 'string') return a + b;
+    throw {__panic:{msg:'invalid operation: mismatched types ' + goTypeName(a) + ' and ' + goTypeName(b), line: GOLOC.line}};
+  }
+  if(typeof a !== 'number' || typeof b !== 'number')
+    throw {__panic:{msg:'mismatched types ' + goTypeName(a) + ' and ' + goTypeName(b), line: GOLOC.line}};
+  switch(op){
+    case '-': return a - b;
+    case '*': return a * b;
+    case '/': if(b === 0) throw {__panic:{msg:'runtime error: integer divide by zero', line: GOLOC.line}}; return a / b;
+    case '%': if(b === 0) throw {__panic:{msg:'runtime error: integer divide by zero', line: GOLOC.line}}; return a % b;
+  }
+  throw {__panic:{msg:'未知运算符 ' + op, line: GOLOC.line}};
+}
+function goIndex(obj, idx){
+  if(typeof obj === 'string'){
+    const i = idx < 0 ? obj.length + idx : idx;
+    if(i < 0 || i >= obj.length) throw {__panic:{msg:'index out of range [' + idx + '] with length ' + obj.length, line: GOLOC.line}};
+    return obj[i];
+  }
+  if(Array.isArray(obj)){
+    const i = idx < 0 ? obj.length + idx : idx;
+    if(i < 0 || i >= obj.length) throw {__panic:{msg:'index out of range [' + idx + '] with length ' + obj.length, line: GOLOC.line}};
+    return obj[i];
+  }
+  if(obj && typeof obj === 'object'){
+    const k = String(idx);
+    if(k in obj) return obj[k];
+    return null; // map 缺失键返回零值
+  }
+  throw {__panic:{msg:'invalid operation: cannot index ' + goTypeName(obj), line: GOLOC.line}};
+}
+function goSel(obj, name){
+  if(obj && obj.__gopkg) return goSelPkg(obj, name);
+  if(Array.isArray(obj)) throw {__panic:{msg: name + ' undefined (type []T has no field or method ' + name + ')', line: GOLOC.line}};
+  if(typeof obj === 'string'){
+    if(name === 'len') return obj.length;
+  }
+  if(obj && typeof obj === 'object' && name in obj) return obj[name];
+  throw {__panic:{msg:'undefined field or method: ' + name, line: GOLOC.line}};
+}
+function goSelPkg(pkg, name){
+  if(pkg.__gopkg === 'fmt'){
+    const io = pkg.__io;
+    const m = {
+      Println: (...a) => { io.w(a.map(goStr).join(' ') + '\n'); return null; },
+      Print: (...a) => { io.w(a.map(goStr).join('')); return null; },
+      Printf: (f, ...a) => { io.w(goSprintf(f, a)); return null; },
+      Sprintf: (f, ...a) => goSprintf(f, a),
+      Sprint: (...a) => a.map(goStr).join('')
+    };
+    if(name in m) return m[name];
+    throw {__panic:{msg:'undefined: fmt.' + name, line: GOLOC.line}};
+  }
+  if(pkg.__gopkg === 'math'){
+    const m = {Sqrt: Math.sqrt, Pow: Math.pow, Floor: Math.floor, Ceil: Math.ceil, Abs: Math.abs,
+      Sin: Math.sin, Cos: Math.cos, Tan: Math.tan, Log: Math.log, Exp: Math.exp,
+      Max: Math.max, Min: Math.min, Pi: Math.PI, E: Math.E};
+    if(name in m) return m[name];
+    throw {__panic:{msg:'undefined: math.' + name, line: GOLOC.line}};
+  }
+  if(pkg.__gopkg === 'strings'){
+    const m = {
+      ToUpper: s => s.toUpperCase(), ToLower: s => s.toLowerCase(),
+      Contains: (s, sub) => s.includes(sub),
+      Split: (s, sep) => s.split(sep), Join: (arr, sep) => arr.map(goStr).join(sep),
+      Repeat: (s, n) => s.repeat(Math.max(0, Math.floor(n))),
+      Replace: (s, o, n) => s.split(o).join(n),
+      HasPrefix: (s, p) => s.startsWith(p), HasSuffix: (s, p) => s.endsWith(p),
+      TrimSpace: s => s.trim(), Index: (s, sub) => s.indexOf(sub), Count: (s, sub) => s.split(sub).length - 1
+    };
+    if(name in m) return m[name];
+    throw {__panic:{msg:'undefined: strings.' + name, line: GOLOC.line}};
+  }
+  if(pkg.__gopkg === 'strconv'){
+    const m = {
+      Itoa: n => String(Math.trunc(n)),
+      Atoi: s => { if(!/^[+-]?\d+$/.test(s.trim())) return {__multi:[0, false]}; return {__multi:[parseInt(s, 10), true]}; },
+      FormatFloat: (f, fm, prec) => f.toFixed(prec)
+    };
+    if(name in m) return m[name];
+    throw {__panic:{msg:'undefined: strconv.' + name, line: GOLOC.line}};
+  }
+  throw {__panic:{msg:'未知包', line: GOLOC.line}};
+}
+async function goCallNode(e, env, genv){
+  const fn = await goEval(e.fn, env, genv);
+  const args = [];
+  for(const a of e.args) args.push(await goEval(a, env, genv));
+  return await goCall(fn, args);
+}
+async function goExecBlock(body, env, genv){
+  for(const st of body){
+    GOLOC.line = st.line || GOLOC.line;
+    await goExec(st, env, genv);
+  }
+}
+async function goExec(st, env, genv){
+  switch(st.t){
+    case 'gvar': {
+      const v = st.e ? await goEval(st.e, env, genv) : goZero(st.ty || 'int');
+      goBind(env, st.name, v);
+      return null;
+    }
+    case 'gconst': { goBind(env, st.name, await goEval(st.e, env, genv)); return null; }
+    case 'gshort': {
+      const v = await goEval(st.e, env, genv);
+      if(st.names.length === 1){
+        if(st.names[0] !== '_') goBind(env, st.names[0], v);
+        return null;
+      }
+      if(v && v.__multi && v.__multi.length === st.names.length){
+        st.names.forEach((n, i) => { if(n !== '_') goBind(env, n, v.__multi[i]); });
+        return null;
+      }
+      if(Array.isArray(v) && v.length === st.names.length){
+        st.names.forEach((n, i) => { if(n !== '_') goBind(env, n, v[i]); });
+        return null;
+      }
+      // m[k] 两值形式
+      throw {__panic:{msg:'assignment mismatch: ' + st.names.length + ' variables', line: st.line}};
+    }
+    case 'gassign': {
+      const v = await goEval(st.e, env, genv);
+      if(st.names.length > 1){
+        if(Array.isArray(v) && v.length === st.names.length || v && v.__multi && v.__multi.length === st.names.length){
+          const arr = Array.isArray(v) ? v : v.__multi;
+          st.names.forEach((n, i) => { if(n !== '_') env[n] = arr[i]; });
+          return null;
+        }
+        throw {__panic:{msg:'assignment mismatch', line: st.line}};
+      }
+      const n = st.names[0];
+      if(n === '_') return null;
+      if(st.op === '='){ env[n] = v; return null; }
+      if(!(n in env) && !(genv && n in genv)) throw {__panic:{msg:'undefined: ' + n, line: st.line}};
+      env[n] = goBinop(st.op.slice(0, -1), goGet(n, env, genv), v);
+      return null;
+    }
+    case 'gassignIdx': {
+      const obj = await goEval(st.target, env, genv);
+      if(st.target.t === 'gindex'){
+        const idx = await goEval(st.target.idx, env, genv);
+        const v = await goEval(st.e, env, genv);
+        if(st.op === '='){ goIndexSet(obj, idx, v); return null; }
+        goIndexSet(obj, idx, goBinop(st.op.slice(0, -1), goIndex(obj, idx), v));
+        return null;
+      }
+      if(st.target.t === 'gname'){
+        if(st.op === '='){ env[st.target.name] = v; return null; }
+        env[st.target.name] = goBinop(st.op.slice(0, -1), goGet(st.target.name, env, genv), v);
+        return null;
+      }
+      throw {__panic:{msg:'无法对该目标赋值', line: st.line}};
+    }
+    case 'ginc': {
+      const v = await goEval(st.e, env, genv);
+      if(st.e.t === 'gname'){
+        const cur = goGet(st.e.name, env, genv);
+        env[st.e.name] = st.op === '++' ? cur + 1 : cur - 1;
+        return null;
+      }
+      if(st.e.t === 'gindex'){
+        const obj = await goEval(st.e.obj, env, genv);
+        const idx = await goEval(st.e.idx, env, genv);
+        goIndexSet(obj, idx, st.op === '++' ? goIndex(obj, idx) + 1 : goIndex(obj, idx) - 1);
+        return null;
+      }
+      throw {__panic:{msg:'++/-- 目标无效', line: st.line}};
+    }
+    case 'gincPost': {
+      const v = await goEval(st.e, env, genv);
+      if(st.e.t === 'gname'){
+        const cur = goGet(st.e.name, env, genv);
+        env[st.e.name] = st.op === '++' ? cur + 1 : cur - 1;
+        return cur;
+      }
+      return v;
+    }
+    case 'gexpr': await goEval(st.e, env, genv); return null;
+    case 'gif': {
+      if(st.init) await goExec(st.init, env, genv);
+      if(goTruth(await goEval(st.cond, env, genv))) await goExecBlock(st.body, env, genv);
+      else if(st.orelse){
+        for(const s of st.orelse){ await goExec(s, env, genv); }
+      }
+      return null;
+    }
+    case 'gfor': {
+      if(st.kind === 'inf'){
+        let n = 0;
+        for(;;){
+          if(++n > 100000) throw {__panic:{msg:'for 循环超过 100000 次 (模拟限制)', line: st.line}};
+          try{ await goExecBlock(st.body, env, genv); }
+          catch(x){
+            if(x && x.__ctrl === 'gbreak') return null;
+            if(x && x.__ctrl === 'gcontinue') continue;
+            throw x;
+          }
+        }
+      }
+      if(st.init) await goExec(st.init, env, genv);
+      let n = 0;
+      for(;;){
+        if(st.cond && !goTruth(await goEval(st.cond, env, genv))) return null;
+        if(++n > 100000) throw {__panic:{msg:'for 循环超过 100000 次 (模拟限制)', line: st.line}};
+        try{ await goExecBlock(st.body, env, genv); }
+        catch(x){
+          if(x && x.__ctrl === 'gbreak') return null;
+          if(x && x.__ctrl === 'gcontinue'){ if(st.post) await goExec(st.post, env, genv); continue; }
+          throw x;
+        }
+        if(st.post) await goExec(st.post, env, genv);
+      }
+    }
+    case 'gforrange': {
+      const it = await goEval(st.iter, env, genv);
+      let seq;
+      if(Array.isArray(it)) seq = it.map((v, i) => ({__tuple:[i, v]}));
+      else if(typeof it === 'string') seq = it.split('').map((v, i) => ({__tuple:[i, v]}));
+      else if(it && typeof it === 'object' && !it.__gofn && !it.__gopkg) seq = Object.keys(it).map(k => ({__tuple:[k, it[k]]}));
+      else throw {__panic:{msg:'cannot range over ' + goTypeName(it), line: st.line}};
+      for(const pair of seq){
+        if(st.names.length === 1){ if(st.names[0] !== '_') goBind(env, st.names[0], pair.__tuple[st.hasDecl ? 0 : 0]); }
+        if(st.names.length === 2){
+          if(st.names[0] !== '_') goBind(env, st.names[0], pair.__tuple[0]);
+          if(st.names[1] !== '_') goBind(env, st.names[1], pair.__tuple[1]);
+        }
+        try{ await goExecBlock(st.body, env, genv); }
+        catch(x){
+          if(x && x.__ctrl === 'gbreak') return null;
+          if(x && x.__ctrl === 'gcontinue') continue;
+          throw x;
+        }
+      }
+      return null;
+    }
+    case 'gswitch': {
+      const sv = st.sv ? await goEval(st.sv, env, genv) : {__noswitch: true};
+      for(const c of st.cases){
+        if(c.vals){
+          for(const cv of c.vals){
+            const v = await goEval(cv, env, genv);
+            if(!st.sv || goEq(sv, v)){
+              await goExecBlock(c.body, env, genv);
+              return null;
+            }
+          }
+        }
+      }
+      const def = st.cases.find(c => c.vals === null);
+      if(def) await goExecBlock(def.body, env, genv);
+      return null;
+    }
+    case 'greturn': {
+      const vals = [];
+      for(const v of st.vals) vals.push(await goEval(v, env, genv));
+      throw {__ctrl:'greturn', v: vals.length === 1 ? vals[0] : (vals.length ? {__multi: vals} : null)};
+    }
+    case 'gbreak': throw {__ctrl:'gbreak'};
+    case 'gcontinue': throw {__ctrl:'gcontinue'};
+  }
+  throw {__panic:{msg:'内部: 未知语句 ' + st.t, line: st.line}};
+}
+function goBind(env, name, v){ env[name] = v; }
+function goIndexSet(obj, idx, v){
+  if(Array.isArray(obj)){
+    const i = idx < 0 ? obj.length + idx : idx;
+    if(i < 0 || i >= obj.length) throw {__panic:{msg:'index out of range', line: GOLOC.line}};
+    obj[i] = v; return;
+  }
+  if(obj && typeof obj === 'object'){ obj[String(idx)] = v; return; }
+  throw {__panic:{msg:'cannot assign to ' + goTypeName(obj), line: GOLOC.line}};
+}
+async function goRun(prog, io){
+  GOLOC.line = 1;
+  S.pyDepth = 0;
+  const genv = goNewEnv(null);
+  for(const pkg of prog.imported || []) genv[pkg] = {__gopkg: pkg, __io: io};
+  genv['len'] = (v) => {
+    if(typeof v === 'string' || Array.isArray(v)) return v.length;
+    if(v && typeof v === 'object') return Object.keys(v).length;
+    throw {__panic:{msg:'invalid argument to len', line: GOLOC.line}};
+  };
+  genv['append'] = (arr, ...xs) => {
+    if(!Array.isArray(arr)) throw {__panic:{msg:'append to non-slice', line: GOLOC.line}};
+    return arr.concat(xs);
+  };
+  genv['make'] = (ty, n) => {
+    if(/map/.test(ty)) return Object.create(null);
+    if(/^\[\]/.test(ty)) return n ? new Array(n).fill(goZero(ty.replace(/^\[\]\w*/, 'int'))) : [];
+    throw {__panic:{msg:'make 不支持类型 ' + ty, line: GOLOC.line}};
+  };
+  genv['cap'] = genv['len'];
+  genv['panic'] = (m) => { throw {__panic:{msg: goStr(m), line: GOLOC.line}}; };
+  genv['print'] = (...a) => { io.w(a.map(goStr).join('')); };
+  genv['println'] = (...a) => { io.w(a.map(goStr).join(' ') + '\n'); };
+  for(const st of prog.globals) await goExec(st, genv, genv);
+  const main = prog.funcs.find(f => f.name === 'main');
+  const mainEnv = goNewEnv(null);
+  for(const f of prog.funcs) mainEnv[f.name] = {__gofn:{name: f.name, params: f.params, body: f.body, env: mainEnv, genv}};
+  try{ await goCall(mainEnv['main'], []); }
+  catch(x){
+    if(x && x.__ctrl === 'greturn') return 0;
+    throw x;
+  }
+  return 0;
+}
+
+/* ============================================================
+ * C++ 子集解释器 (假模拟)
+ * 支持: #include(iostream/string/vector/cmath/cstdlib/cstdio)/using namespace std/
+ *       int main/自定义函数/cout<< /cin>>/变量/四则/if-else/for/while/函数/递归/
+ *       string/vector<string|int|double> 常用方法/to_string/stoi/stod/sqrt/pow/max/min
+ * 不支持: class/struct/模板/指针/引用/继承 (会明确报编译错误)
+ * ============================================================ */
+function cppPre(src){
+  // 预处理: 处理 #include, 移除其它指令行; 返回 {text, includes, errors}
+  const includes = [], errors = [];
+  const lines = src.split('\n').map((ln, i) => {
+    const t = ln.trim();
+    if(t.startsWith('#')){
+      const m = /^\#\s*include\s*[<"]([^>"]+)[>"]/.exec(t);
+      if(m) includes.push(m[1]);
+      else errors.push({line: i + 1, msg: '预处理指令不支持: ' + t.split(' ')[0]});
+      return '';
+    }
+    return ln;
+  });
+  return {text: lines.join('\n'), includes, errors};
+}
+const CPP_HEADERS = ['iostream','string','vector','cmath','cstdlib','cstdio','cstring','sstream','algorithm','iomanip','utility'];
+function cppTok(src){
+  const toks = [];
+  let line = 1, col = 1, i = 0;
+  while(i < src.length){
+    const c = src[i];
+    if(c === '\n'){ line++; col = 1; i++; continue; }
+    if(c === ' ' || c === '\t' || c === '\r'){ col++; i++; continue; }
+    if(c === '/' && src[i+1] === '/'){ while(i < src.length && src[i] !== '\n') i++; continue; }
+    if(c === '/' && src[i+1] === '*'){
+      const sl = line, sc = col;
+      let j = i + 2;
+      while(j < src.length && !(src[j] === '*' && src[j+1] === '/')){ if(src[j] === '\n'){ line++; col = 1; } else col++; j++; }
+      if(j >= src.length) throw {__cpperr:{msg:'注释未闭合', line: sl, col: sc}};
+      i = j + 2;
+      continue;
+    }
+    const startLine = line, startCol = col;
+    let strM = null;
+    if(c === '"') strM = /^"((?:[^"\\\n]|\\.)*)"/.exec(src.slice(i));
+    else if(c === "'") strM = /^'((?:[^'\\\n]|\\.)*)'/.exec(src.slice(i));
+    if(strM){
+      const raw = strM[2] !== undefined ? strM[2] : strM[1];
+      const v = raw.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\0/g, '\0').replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+      toks.push({k: strM[2] !== undefined ? 'char' : 'str', v, line: startLine, col: startCol});
+      col += strM[0].length; i += strM[0].length;
+      continue;
+    }
+    const numM = (c >= '0' && c <= '9') ? /^(\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*|0[xX][0-9a-fA-F]+[uUlL]*)/.exec(src.slice(i)) : null;
+    if(numM){ toks.push({k:'num', v:numM[0], line: startLine, col: startCol}); col += numM[0].length; i += numM[0].length; continue; }
+    const nmM = /^[A-Za-z_]\w*/.exec(src.slice(i));
+    if(nmM){ toks.push({k:'name', v:nmM[0], line: startLine, col: startCol}); col += nmM[0].length; i += nmM[0].length; continue; }
+    let op = null;
+    for(const o of ['<<','>>','==','!=','<=','>=','&&','||','++','--','+=','-=','*=','/=','::','->'])
+      if(src.startsWith(o, i)){ op = o; break; }
+    if(op){ toks.push({k:'op', v:op, line: startLine, col: startCol}); col += op.length; i += op.length; continue; }
+    toks.push({k:'op', v:c, line: startLine, col: startCol});
+    col++; i++;
+  }
+  return toks;
+}
+function cppParse(src){
+  const pre = cppPre(src);
+  if(pre.errors.length) throw {__cpperr:{msg: pre.errors[0].msg, line: pre.errors[0].line, col: 1, func: '<preprocess>'}};
+  const bad = pre.includes.find(h => !CPP_HEADERS.includes(h));
+  if(bad) throw {__cpperr:{msg:'模拟不支持头文件 <' + bad + '> (仅支持 ' + CPP_HEADERS.slice(0, 5).join('/') + ' 等)', line: 1, col: 1, func: '<include>'}};
+  const toks = cppTok(pre.text);
+  let p = 0;
+  const peek = () => toks[p];
+  const at = (k, v) => { const t = toks[p]; return !!t && t.k === k && (v === undefined || t.v === v); };
+  const next = () => toks[p++];
+  const err = (msg, t, fn) => { throw {__cpperr:{msg, line: t ? (t.line || 1) : (peek() ? peek().line : 1), col: t ? (t.col || 1) : 1, func: fn || CPPFN.name || '<global>'}}; };
+
+  const CPP_TYPES = ['int','double','float','char','bool','void','string','long','short','auto','unsigned','signed','size_t','vector'];
+  function parseType(){
+    const t = peek();
+    if(!t) err('类型声明意外结束', t);
+    if(at('name', 'unsigned') || at('name', 'signed') || at('name', 'long') || at('name', 'short')) next();
+    if(at('name', 'vector')){
+      next();
+      if(!at('op', '<')) err('vector 缺少模板参数 <T>', t);
+      next();
+      parseType();
+      if(!at('op', '>')) err('vector 模板缺少 ">"', t);
+      next();
+      return 'vector';
+    }
+    if(!at('name') || !CPP_TYPES.includes(t.v)) err('模拟器不支持类型: ' + (t.v || ''), t, '<type>');
+    next();
+    return t.v === 'vector' ? 'vector' : t.v;
+  }
+  function isTypeAhead(){
+    const t = peek();
+    return t && t.k === 'name' && CPP_TYPES.includes(t.v);
+  }
+
+  const CPPFN = {name: '<global>'};
+  function parseBlock(fnName){
+    if(!at('op', '{')) err('缺少 "{"', peek(), fnName);
+    next();
+    const body = [];
+    while(!at('op', '}')){
+      if(p >= toks.length) err('缺少 "}"', peek(), fnName);
+      if(at('op', ';')){ next(); continue; }
+      body.push(parseStmt());
+    }
+    next();
+    return body;
+  }
+  function parseStmt(){
+    const t = peek();
+    if(!t) err('意外的语句结束', t);
+    const ln = t.line;
+    if(at('name', 'return')){
+      next();
+      let e = null;
+      if(!at('op', ';')) e = parseExpr();
+      if(!at('op', ';')) err('return 缺少 ";"', peek());
+      next();
+      return {t:'cret', e, line: ln};
+    }
+    if(at('name', 'if')){
+      next();
+      if(!at('op', '(')) err('if 缺少 "("', t);
+      next();
+      const cond = parseExpr();
+      if(!at('op', ')')) err('if 缺少 ")"', t);
+      next();
+      const body = at('op', '{') ? parseBlock() : [parseStmt()];
+      let orelse = null;
+      if(at('name', 'else')){
+        next();
+        if(at('name', 'if')) orelse = [parseStmt()];
+        else if(at('op', '{')) orelse = parseBlock();
+        else orelse = [parseStmt()];
+      }
+      return {t:'cif', cond, body, orelse, line: ln};
+    }
+    if(at('name', 'while')){
+      next();
+      if(!at('op', '(')) err('while 缺少 "("', t);
+      next();
+      const cond = parseExpr();
+      if(!at('op', ')')) err('while 缺少 ")"', t);
+      next();
+      const body = at('op', '{') ? parseBlock() : [parseStmt()];
+      return {t:'cwhile', cond, body, line: ln};
+    }
+    if(at('name', 'for')){
+      next();
+      if(!at('op', '(')) err('for 缺少 "("', t);
+      next();
+      // range-for 检测: type name : expr
+      const save = p;
+      try{
+        if(isTypeAhead()){
+          parseType();
+          if(at('name')){
+            const vn = next().v;
+            if(at('op', ':')){
+              next();
+              const iter = parseExpr();
+              if(!at('op', ')')) err('for 缺少 ")"', t);
+              next();
+              const body = at('op', '{') ? parseBlock() : [parseStmt()];
+              return {t:'crange', vname: vn, iter, body, line: ln};
+            }
+            p = save;
+          } else p = save;
+        }
+      }catch(x){ p = save; if(x && x.__cpperr && !/不支持|无法/.test(x.__cpperr.msg)) throw x; }
+      let init = null;
+      if(!at('op', ';')){
+        init = isTypeAhead() ? parseDecl(true) : parseSimple();
+      }
+      if(!at('op', ';')) err('for 缺少 ";"', peek());
+      next();
+      let cond = null;
+      if(!at('op', ';')) cond = parseExpr();
+      if(!at('op', ';')) err('for 缺少第二个 ";"', peek());
+      next();
+      let post = null;
+      if(!at('op', ')')) post = parseSimple();
+      if(!at('op', ')')) err('for 缺少 ")"', peek());
+      next();
+      const body = at('op', '{') ? parseBlock() : [parseStmt()];
+      return {t:'cfor', init, cond, post, body, line: ln};
+    }
+    if(at('name', 'cout') || at('name', 'cerr')){
+      const st = parseSimple();
+      if(!at('op', ';')) err('语句缺少 ";"', peek());
+      next();
+      return st;
+    }
+    if(at('name', 'cin')){
+      const st = parseSimple();
+      if(!at('op', ';')) err('语句缺少 ";"', peek());
+      next();
+      return st;
+    }
+    if(isTypeAhead()){
+      const st = parseDecl(false);
+      if(!at('op', ';')) err('声明缺少 ";"', peek());
+      next();
+      return st;
+    }
+    if(at('name', 'struct') || at('name', 'class') || at('name', 'template') || at('name', 'using') && toks[p+1] && toks[p+1].v === 'struct')
+      err('模拟器不支持: ' + t.v + ' (仅支持常用语法子集)', t);
+    if(at('name', 'using')){
+      next();
+      // using namespace std; / using std::cout;
+      while(!at('op', ';') && p < toks.length) next();
+      if(at('op', ';')) next();
+      return {t:'cexpr', e:{t:'cnum', v:0}, line: ln};
+    }
+    if(at('name', 'new') || at('name', 'delete'))
+      err('模拟器不支持: 指针/动态内存', t);
+    const st = parseSimple();
+    if(!at('op', ';')) err('语句缺少 ";"', peek());
+    next();
+    return st;
+  }
+  // 声明语句/子句: TYPE a = x, b; (inFor: 允许无分号)
+  function parseDecl(inFor){
+    const t = peek();
+    const ln = t ? t.line : 1;
+    const ty = parseType();
+    const decls = [];
+    for(;;){
+      if(!at('name')) err('声明缺少变量名', t);
+      const name = next().v;
+      let e = null;
+      if(at('op', '=')){
+        next();
+        if(at('op', '{')){
+          next();
+          const items = [];
+          while(!at('op', '}')){
+            items.push(parseExpr());
+            if(at('op', ',')) next();
+          }
+          next();
+          e = {t:'clist', items};
+        } else e = parseExpr();
+      } else if(at('op', '(') && ty === 'vector'){
+        next();
+        const n = parseExpr();
+        if(!at('op', ')')) err('vector(n) 缺少 ")"', t);
+        next();
+        e = {t:'cvecn', n};
+      }
+      decls.push({name, e});
+      if(at('op', ',')){ next(); continue; }
+      break;
+    }
+    return {t:'cdecl', ty, decls, line: ln};
+  }
+  function parseSimple(){
+    const t = peek();
+    const ln = t ? t.line : 1;
+    if(isTypeAhead()) return parseDecl(false);
+    if(at('name', 'cout') || at('name', 'cerr')){
+      next();
+      const args = [];
+      while(at('op', '<<')){
+        next();
+        args.push(parseExpr());
+      }
+      return {t:'cout', stream: t.v, args, line: ln};
+    }
+    if(at('name', 'cin')){
+      next();
+      const targets = [];
+      while(at('op', '>>')){
+        next();
+        targets.push(parseUnary());
+      }
+      return {t:'cin', targets, line: ln};
+    }
+    if(at('name') && (toks[p+1] && (toks[p+1].v === '=' || ['+=','-=','*=','/='].includes(toks[p+1].v)))){
+      const name = next().v;
+      const op = next().v;
+      if(at('op', '{')){
+        next();
+        const items = [];
+        while(!at('op', '}')){
+          items.push(parseExpr());
+          if(at('op', ',')) next();
+        }
+        next();
+        return {t:'cassign', name, op, e:{t:'clist', items}, line: ln};
+      }
+      return {t:'cassign', name, op, e: parseExpr(), line: ln};
+    }
+    if(at('name') && (toks[p+1] && (toks[p+1].v === '[' || toks[p+1].v === '.'))){
+      const save = p;
+      const e0 = cppPostfix();
+      if(at('op', '=') || at('op', '+=') || at('op', '-=') || at('op', '*=') || at('op', '/=')){
+        const op = next().v;
+        return {t:'cassignIdx', target: e0, op, e: parseExpr(), line: ln};
+      }
+      p = save;
+    }
+    if(at('op', '++') || at('op', '--')){
+      const op = next().v;
+      const e = parseUnary();
+      return {t:'cinc', pre:true, e, op, line: ln};
+    }
+    const save2 = p;
+    const e = parseExpr();
+    if(at('op', '++') || at('op', '--')){
+      const op = next().v;
+      return {t:'cinc', pre:false, e, op, line: ln};
+    }
+    if(at('op', '=') || at('op', '+=') || at('op', '-=') || at('op', '*=') || at('op', '/=')){
+      // e 是表达式形式的目标
+      const op = next().v;
+      return {t:'cassignIdx', target: e, op, e: parseExpr(), line: ln};
+    }
+    p = save2;
+    return {t:'cexpr', e: parseExpr(), line: ln};
+  }
+
+  function parseExpr(){ return cppOr(); }
+  function cppOr(){
+    let l = cppAnd();
+    while(at('op', '||')){ next(); l = {t:'cor', l, r: cppAnd()}; }
+    return l;
+  }
+  function cppAnd(){
+    let l = cppNot();
+    while(at('op', '&&')){ next(); l = {t:'cand', l, r: cppNot()}; }
+    return l;
+  }
+  function cppNot(){
+    if(at('op', '!')){ next(); return {t:'cnot', e: cppNot()}; }
+    return cppCmp();
+  }
+  function cppCmp(){
+    const l = cppAdd();
+    if(at('op','==')||at('op','!=')||at('op','<')||at('op','>')||at('op','<=')||at('op','>=')){
+      const op = next().v;
+      return {t:'ccmp', op, l, r: cppAdd()};
+    }
+    return l;
+  }
+  function cppAdd(){
+    let l = cppMul();
+    while(at('op', '+') || at('op', '-')){
+      const op = next().v;
+      l = {t:'cbin', op, l, r: cppMul()};
+    }
+    return l;
+  }
+  function cppMul(){
+    let l = cppUnary();
+    while(at('op', '*') || at('op', '/') || at('op', '%')){
+      const op = next().v;
+      l = {t:'cbin', op, l, r: cppUnary()};
+    }
+    return l;
+  }
+  function cppUnary(){
+    if(at('op', '-') || at('op', '+') || at('op', '!') || at('op', '++') || at('op', '--')){
+      const op = next().v;
+      return {t:'cunary', op, e: cppUnary()};
+    }
+    return cppPostfix();
+  }
+  function cppPostfix(){
+    let e = cppAtom();
+    for(;;){
+      if(at('op', '(')){
+        next();
+        const args = [];
+        while(!at('op', ')')){
+          args.push(parseExpr());
+          if(at('op', ',')) next();
+        }
+        next();
+        e = {t:'ccall', fn:e, args};
+        continue;
+      }
+      if(at('op', '[')){
+        next();
+        const idx = parseExpr();
+        if(!at('op', ']')) err('缺少 "]"', peek());
+        next();
+        e = {t:'cindex', obj:e, idx};
+        continue;
+      }
+      if(at('op', '.') || at('op', '->')){
+        next();
+        if(!at('name')) err('缺少成员名', peek());
+        const name = next().v;
+        e = {t:'cmeth', obj:e, name};
+        continue;
+      }
+      if(at('op', '++') || at('op', '--')){
+        const op = next().v;
+        e = {t:'cpostinc', e, op};
+        continue;
+      }
+      break;
+    }
+    return e;
+  }
+  function cppAtom(){
+    const t = peek();
+    if(!t) err('表达式意外结束', t);
+    if(t.k === 'num'){
+      next();
+      let v = Number(t.v.replace(/[fFuUlL]+$/, ''));
+      return {t:'cnum', v, line: t.line, col: t.col};
+    }
+    if(t.k === 'str'){ next(); return {t:'cstr', v:t.v}; }
+    if(t.k === 'char'){ next(); return {t:'cnum', v:t.v.charCodeAt(0)}; }
+    if(t.k === 'name'){
+      if(t.v === 'endl'){ next(); return {t:'cstr', v:'\n'}; }
+      if(t.v === 'true'){ next(); return {t:'cnum', v:true}; }
+      if(t.v === 'false'){ next(); return {t:'cnum', v:false}; }
+      if(t.v === 'std'){ // std::xxx
+        next();
+        if(!at('op', '::')) err('std 后缺少 "::"', t);
+        next();
+        if(!at('name')) err('缺少 std 成员名', t);
+        const nm = next().v;
+        if(nm === 'endl') return {t:'cstr', v:'\n'};
+        if(nm === 'string' || nm === 'vector') return {t:'cstr', v:'<type>'};
+        return {t:'gname-cpp', name:'std_' + nm, line: t.line, col: t.col};
+      }
+      if(['int','double','float','char','bool','void','string','long','short','auto','vector'].includes(t.v) && t.v !== 'string')
+        err('类型 ' + t.v + ' 不能出现在表达式中', t);
+      next();
+      return {t:'cname', name:t.v, line: t.line, col: t.col};
+    }
+    if(t.k === 'op' && t.v === '('){
+      next();
+      if(isTypeAhead()) err('模拟器不支持: 强制类型转换', t);
+      const e = parseExpr();
+      if(!at('op', ')')) err('缺少 ")"', t);
+      next();
+      return e;
+    }
+    err('意外的记号 \'' + (t.v || t.k) + '\'', t);
+  }
+
+  /* 顶层 */
+  const funcs = [];
+  let usingStd = false;
+  while(p < toks.length){
+    if(at('op', ';')){ next(); continue; }
+    if(at('name', 'using')){
+      next();
+      while(!at('op', ';') && p < toks.length) next();
+      next();
+      usingStd = true;
+      continue;
+    }
+    if(at('name', 'struct') || at('name', 'class') || at('name', 'template') || at('name', 'namespace') || at('name', 'typedef') || at('name', 'enum'))
+      err('模拟器不支持: ' + peek().v + ' (仅支持常用语法子集)', peek(), '<global>');
+    if(!isTypeAhead()) err('无法解析顶层声明 (需要函数定义)', peek(), '<global>');
+    CPPFN.name = '<global>';
+    const ty = parseType();
+    if(!at('name')) err('函数定义缺少名称', peek(), '<global>');
+    const name = next().v;
+    if(!at('op', '(')) err('缺少参数列表 "("', peek(), name);
+    CPPFN.name = name;
+    next();
+    const params = [];
+    while(!at('op', ')')){
+      const pty = parseType();
+      if(!at('name')) err('参数缺少名称', peek(), name);
+      const pn = next().v;
+      params.push({name: pn, ty: pty});
+      if(at('op', ',')) next();
+    }
+    next();
+    if(at('op', ';')){ next(); continue; } // 声明
+    const body = parseBlock(name);
+    funcs.push({name, ty, params, body, line: toks[p-1] ? toks[p-1].line : 1});
+    CPPFN.name = '<global>';
+  }
+  /* 编译期未声明符号检查 (模拟 g++ 语义) */
+  const CPP_BUILTINS = new Set(['cout','cin','cerr','endl','std','string','vector','true','false',
+    'to_string','stoi','stod','sqrt','pow','abs','fabs','floor','ceil','sin','cos','tan','log','exp',
+    'max','min','rand','srand','strlen','getline','size_t','nullptr','NULL','npos','move','swap']);
+  function cppCheckExpr(e, declared){
+    if(!e || typeof e !== 'object') return;
+    switch(e.t){
+      case 'cname':
+        if(!declared.has(e.name)) err("'" + e.name + "' was not declared in this scope", e, CPPFN.name);
+        return;
+      case 'gname-cpp': return;
+      case 'ccall': cppCheckExpr(e.fn, declared); (e.args || []).forEach(a => cppCheckExpr(a, declared)); return;
+      case 'cindex': cppCheckExpr(e.obj, declared); cppCheckExpr(e.idx, declared); return;
+      case 'cmeth': cppCheckExpr(e.obj, declared); return;
+      case 'cunary': cppCheckExpr(e.e, declared); return;
+      case 'cor': case 'cand': case 'cbin': case 'ccmp': cppCheckExpr(e.l, declared); cppCheckExpr(e.r, declared); return;
+      case 'cnot': cppCheckExpr(e.e, declared); return;
+      case 'clist': (e.items || []).forEach(x => cppCheckExpr(x, declared)); return;
+      case 'cvecn': cppCheckExpr(e.n, declared); return;
+    }
+  }
+  function cppCheckStmt(st, declared){
+    switch(st.t){
+      case 'cdecl': (st.decls || []).forEach(d => { if(d.e) cppCheckExpr(d.e, declared); declared.add(d.name); }); return;
+      case 'cassign': cppCheckExpr(st.e, declared); if(!declared.has(st.name)) err("'" + st.name + "' was not declared in this scope", st, CPPFN.name); return;
+      case 'cassignIdx': cppCheckExpr(st.target, declared); cppCheckExpr(st.e, declared); return;
+      case 'cinc': cppCheckExpr(st.e, declared); return;
+      case 'cout': (st.args || []).forEach(a => cppCheckExpr(a, declared)); return;
+      case 'cin': (st.targets || []).forEach(t2 => { if(t2.t === 'cname' && !declared.has(t2.name)) err("'" + t2.name + "' was not declared in this scope", t2, CPPFN.name); }); return;
+      case 'cif': {
+        cppCheckExpr(st.cond, declared);
+        const d2 = new Set(declared);
+        cppCheckBlock(st.body, d2);
+        if(st.orelse) cppCheckBlock(st.orelse, d2);
+        return;
+      }
+      case 'cwhile': {
+        cppCheckExpr(st.cond, declared);
+        const d2 = new Set(declared);
+        cppCheckBlock(st.body, d2);
+        return;
+      }
+      case 'cfor': {
+        const d2 = new Set(declared);
+        if(st.init) cppCheckStmt(st.init, d2);
+        if(st.cond) cppCheckExpr(st.cond, d2);
+        if(st.post) cppCheckStmt(st.post, d2);
+        cppCheckBlock(st.body, d2);
+        return;
+      }
+      case 'crange': {
+        cppCheckExpr(st.iter, declared);
+        const d2 = new Set(declared);
+        d2.add(st.vname);
+        cppCheckBlock(st.body, d2);
+        return;
+      }
+      case 'cret': if(st.e) cppCheckExpr(st.e, declared); return;
+      case 'cexpr': cppCheckExpr(st.e, declared); return;
+    }
+  }
+  function cppCheckBlock(body, declared){ (body || []).forEach(s => cppCheckStmt(s, declared)); }
+  for(const f of funcs){
+    CPPFN.name = f.name;
+    const declared = new Set([...CPP_BUILTINS, ...funcs.map(x => x.name)]);
+    for(const pm of f.params) declared.add(pm.name);
+    cppCheckBlock(f.body, declared);
+  }
+  CPPFN.name = '<global>';
+
+  if(!funcs.some(f => f.name === 'main'))
+    throw {__cpperr:{msg:'未找到 int main() 入口函数', line: 1, col: 1, func: '<global>'}};
+  return {funcs, usingStd, includes: pre.includes};
+}
+
+/* ---------------- C++ 求值器 ---------------- */
+function cppNewEnv(parent){ const e = Object.create(null); e.__parent = parent || null; return e; }
+function cppGet(name, env, genv){
+  let e = env;
+  while(e){
+    if(name in e) return e[name];
+    e = e.__parent;
+  }
+  if(genv && name in genv) return genv[name];
+  if(name.startsWith('std_')){
+    if(name === 'std_npos') return -1;
+    if(name === 'std_cout') throw {__cpperr:{msg:'std::cout 需配合 using namespace std 或直接用 cout', line: CPPLOC.line}};
+    throw {__cpperr:{msg:'undefined: std::' + name.slice(4), line: CPPLOC.line}};
+  }
+  throw {__cpperr:{msg:"'" + name + "' was not declared in this scope", line: CPPLOC.line}};
+}
+function cppTypeName(v){
+  if(typeof v === 'boolean') return 'bool';
+  if(typeof v === 'number') return Number.isInteger(v) ? 'int' : 'double';
+  if(typeof v === 'string') return 'string';
+  if(Array.isArray(v)) return 'vector';
+  if(v && v.__cppfn) return 'function';
+  return 'void';
+}
+function cppStr(v){
+  if(typeof v === 'number'){
+    if(v === true) return '1'; if(v === false) return '0';
+    return String(v);
+  }
+  if(typeof v === 'boolean') return v ? '1' : '0';
+  if(typeof v === 'string') return v;
+  if(Array.isArray(v)) return '[' + v.map(cppStr).join(', ') + ']';
+  if(v && v.__cppfn) return '<function ' + v.__cppfn.name + '>';
+  if(v === null || v === undefined) return '';
+  return String(v);
+}
+function cppTruth(v){ return !(v === false || v === 0 || v === '' || v === null || v === undefined); }
+function cppEq(a, b){
+  if(typeof a === 'boolean') a = a ? 1 : 0;
+  if(typeof b === 'boolean') b = b ? 1 : 0;
+  return a === b;
+}
+const CPPLOC = {line: 1};
+function cppBinop(op, a, b){
+  if(op === '+'){
+    if(typeof a === 'string' || typeof b === 'string'){
+      if(typeof a !== 'string' && typeof b !== 'string') throw {__cpperr:{msg:'invalid operands to binary +', line: CPPLOC.line}};
+      return cppStr(a) + cppStr(b);
+    }
+    return a + b;
+  }
+  if(typeof a !== 'number' || typeof b !== 'number')
+    throw {__cpperr:{msg:"invalid operands to binary " + op + " (" + cppTypeName(a) + " and " + cppTypeName(b) + ")", line: CPPLOC.line}};
+  switch(op){
+    case '-': return a - b;
+    case '*': return a * b;
+    case '/': if(b === 0) throw {__cpperr:{msg:'division by zero (运行期模拟错误)', line: CPPLOC.line}}; return a / b;
+    case '%': if(b === 0) throw {__cpperr:{msg:'division by zero (运行期模拟错误)', line: CPPLOC.line}}; return Math.trunc(a) % Math.trunc(b);
+  }
+  throw {__cpperr:{msg:'未知运算符 ' + op, line: CPPLOC.line}};
+}
+function cppCmpOrder(op, a, b){
+  if(typeof a === 'number' && typeof b === 'number' || typeof a === 'string' && typeof b === 'string'){
+    switch(op){
+      case '<': return a < b; case '>': return a > b;
+      case '<=': return a <= b; case '>=': return a >= b;
+    }
+  }
+  throw {__cpperr:{msg:'comparison between incompatible types (' + cppTypeName(a) + ' and ' + cppTypeName(b) + ')', line: CPPLOC.line}};
+}
+async function cppCall(fn, args){
+  if(typeof fn === 'function') return await fn.apply(null, args);
+  if(fn && fn.__cppfn){
+    const f = fn.__cppfn;
+    if(S.pyDepth++ > 150){ S.pyDepth--; throw {__cpperr:{msg:'调用深度超过模拟限制 (150 层)', line: CPPLOC.line}}; }
+    try{
+      const env = cppNewEnv(f.env);
+      f.params.forEach((pm, i) => { env[pm.name] = args[i] !== undefined ? args[i] : cppZero(pm.ty); });
+      if(args.length > f.params.length) throw {__cpperr:{msg:'too many arguments to function ' + f.name, line: CPPLOC.line}};
+      try{
+        await cppExecBlock(f.body, env, f.genv);
+        return f.ty === 'void' ? null : 0;
+      }catch(x){
+        if(x && x.__ctrl === 'cret'){ return x.v; }
+        throw x;
+      }
+    } finally { S.pyDepth--; }
+  }
+  throw {__cpperr:{msg:"'" + cppStr(fn) + "' cannot be used as a function", line: CPPLOC.line}};
+}
+function cppZero(ty){
+  if(ty === 'string') return '';
+  if(ty === 'vector') return [];
+  if(ty === 'bool') return false;
+  if(/double|float/.test(ty)) return 0;
+  return 0;
+}
+async function cppEval(e, env, genv){
+  switch(e.t){
+    case 'cnum': return e.v;
+    case 'cstr': return e.v;
+    case 'cname': return cppGet(e.name, env, genv);
+    case 'gname-cpp': return cppGet(e.name, env, genv);
+    case 'cunary': {
+      const op = e.op;
+      if(op === '++' || op === '--'){
+        // 前置自增
+        if(e.e.t === 'cname'){
+          const cur = cppGet(e.e.name, env, genv);
+          const nv = op === '++' ? cur + 1 : cur - 1;
+          cppSet(env, e.e.name, nv);
+          return nv;
+        }
+        const obj = await cppEval(e.e, env, genv); // 仅支持简单变量
+        return obj;
+      }
+      const v = await cppEval(e.e, env, genv);
+      if(op === '-') return -v;
+      if(op === '+') return v;
+      if(op === '!') return !cppTruth(v);
+      return v;
+    }
+    case 'cor': { const l = await cppEval(e.l, env, genv); return cppTruth(l) ? true : cppTruth(await cppEval(e.r, env, genv)); }
+    case 'cand': { const l = await cppEval(e.l, env, genv); return !cppTruth(l) ? false : cppTruth(await cppEval(e.r, env, genv)); }
+    case 'cnot': return !cppTruth(await cppEval(e.e, env, genv));
+    case 'cbin': return cppBinop(e.op, await cppEval(e.l, env, genv), await cppEval(e.r, env, genv));
+    case 'ccmp': {
+      const a = await cppEval(e.l, env, genv), b = await cppEval(e.r, env, genv);
+      switch(e.op){
+        case '==': return cppEq(a, b);
+        case '!=': return !cppEq(a, b);
+        default: return cppCmpOrder(e.op, a, b);
+      }
+    }
+    case 'ccall': {
+      const fn = await cppEval(e.fn, env, genv);
+      const args = [];
+      for(const a of e.args) args.push(await cppEval(a, env, genv));
+      return await cppCall(fn, args);
+    }
+    case 'cindex': {
+      const obj = await cppEval(e.obj, env, genv);
+      const idx = Math.trunc(await cppEval(e.idx, env, genv));
+      if(!Array.isArray(obj) && typeof obj !== 'string')
+        throw {__cpperr:{msg:'no match for operator[] (' + cppTypeName(obj) + ')', line: CPPLOC.line}};
+      const i = idx < 0 ? obj.length + idx : idx;
+      if(i < 0 || i >= obj.length)
+        throw {__cpperr:{msg:'vector::_M_range_check / index out of range (idx=' + idx + ')', line: CPPLOC.line}};
+      return obj[i];
+    }
+    case 'cmeth': return await cppMethod(e, env, genv);
+    case 'cpostinc': {
+      const t = e.e;
+      if(t.t === 'cname'){
+        const cur = cppGet(t.name, env, genv);
+        cppSet(env, t.name, e.op === '++' ? cur + 1 : cur - 1);
+        return cur;
+      }
+      if(t.t === 'cindex'){
+        const obj = await cppEval(t.obj, env, genv);
+        const idx = Math.trunc(await cppEval(t.idx, env, genv));
+        const cur = obj[idx];
+        obj[idx] = e.op === '++' ? cur + 1 : cur - 1;
+        return cur;
+      }
+      throw {__cpperr:{msg:'++/-- 目标无效', line: CPPLOC.line}};
+    }
+  }
+  throw {__cpperr:{msg:'内部: 未知表达式 ' + e.t, line: CPPLOC.line}};
+}
+function cppSet(env, name, v){ env[name] = v; }
+async function cppMethod(e, env, genv){
+  const obj = await cppEval(e.obj, env, genv);
+  const name = e.name;
+  if(Array.isArray(obj)){
+    const m = {
+      push_back: x => { obj.push(x); return null; },
+      pop_back: () => { if(!obj.length) throw {__cpperr:{msg:'pop_back on empty vector', line: CPPLOC.line}}; return obj.pop(); },
+      size: () => obj.length,
+      length: () => obj.length,
+      empty: () => obj.length === 0,
+      clear: () => { obj.length = 0; return null; },
+      back: () => obj[obj.length-1],
+      front: () => obj[0],
+      at: i => { const j = Math.trunc(i); if(j < 0 || j >= obj.length) throw {__cpperr:{msg:'vector::at out of range', line: CPPLOC.line}}; return obj[j]; }
+    };
+    if(name in m) return m[name];
+    throw {__cpperr:{msg:"'class std::vector' has no member named '" + name + "'", line: CPPLOC.line}};
+  }
+  if(typeof obj === 'string'){
+    const m = {
+      size: () => obj.length, length: () => obj.length,
+      empty: () => obj.length === 0,
+      substr: (a, b) => { const s = a < 0 ? obj.length + a : a; return b === undefined ? obj.slice(s) : obj.slice(s, s + b); },
+      find: (s) => { const i = obj.indexOf(s); return i < 0 ? -1 : i; },
+      c_str: () => obj,
+      push_back: c => { return obj + cppStr(c); } // 注意: 模拟中字符串不可变, 仅作提示
+    };
+    if(name in m) return m[name];
+    if(name === 'append') return (s) => obj + s;
+    throw {__cpperr:{msg:"'class std::string' has no member named '" + name + "'", line: CPPLOC.line}};
+  }
+  throw {__cpperr:{msg:'请求的类型不是类/结构体 (.' + name + ')', line: CPPLOC.line}};
+}
+async function cppExecBlock(body, env, genv){
+  for(const st of body){
+    CPPLOC.line = st.line || CPPLOC.line;
+    await cppExec(st, env, genv);
+  }
+}
+async function cppExec(st, env, genv){
+  switch(st.t){
+    case 'cdecl': {
+      for(const d of st.decls){
+        if(nameInEnv(env, d.name)) throw {__cpperr:{msg:"'" + d.name + "' 声明冲突 (重复声明)", line: st.line}};
+        let v;
+        if(d.e){
+          if(d.e.t === 'clist'){
+            v = [];
+            for(const it of d.e.items) v.push(await cppEval(it, env, genv));
+          } else if(d.e.t === 'cvecn'){
+            const n = Math.trunc(await cppEval(d.e.n, env, genv));
+            v = new Array(Math.max(0, n)).fill(cppZero(st.ty === 'vector' ? 'double' : st.ty));
+          } else v = await cppEval(d.e, env, genv);
+        } else v = cppZero(st.ty);
+        cppSet(env, d.name, v);
+      }
+      return null;
+    }
+    case 'cassign': {
+      let v;
+      if(st.e.t === 'clist'){
+        v = [];
+        for(const it of st.e.items) v.push(await cppEval(it, env, genv));
+      } else v = await cppEval(st.e, env, genv);
+      if(!nameInEnv(env, st.name) && !(genv && st.name in genv))
+        throw {__cpperr:{msg:"'" + st.name + "' was not declared in this scope", line: st.line}};
+      if(st.op === '='){ cppSet(env, st.name, v); return null; }
+      cppSet(env, st.name, cppBinop(st.op[0], cppGet(st.name, env, genv), v));
+      return null;
+    }
+    case 'cassignIdx': {
+      const obj = await cppEval(st.target, env, genv);
+      let idx = null;
+      if(st.target.t === 'cindex') idx = Math.trunc(await cppEval(st.target.idx, env, genv));
+      const v = await cppEval(st.e, env, genv);
+      if(Array.isArray(obj)){
+        if(idx === null) throw {__cpperr:{msg:'无法对该表达式赋值', line: st.line}};
+        if(idx < 0 || idx >= obj.length) throw {__cpperr:{msg:'vector index out of range', line: st.line}};
+        obj[idx] = st.op === '=' ? v : cppBinop(st.op[0], obj[idx], v);
+        return null;
+      }
+      if(st.target.t === 'cname'){
+        if(!nameInEnv(env, st.target.name) && !(genv && st.target.name in genv))
+          throw {__cpperr:{msg:"'" + st.target.name + "' was not declared in this scope", line: st.line}};
+        cppSet(env, st.target.name, st.op === '=' ? v : cppBinop(st.op[0], cppGet(st.target.name, env, genv), v));
+        return null;
+      }
+      throw {__cpperr:{msg:'无法对该目标赋值', line: st.line}};
+    }
+    case 'cinc': {
+      const target = st.e;
+      if(target.t === 'cname'){
+        const cur = cppGet(target.name, env, genv);
+        const nv = st.op === '++' ? cur + 1 : cur - 1;
+        cppSet(env, target.name, nv);
+        return st.pre ? nv : cur;
+      }
+      if(target.t === 'cindex'){
+        const obj = await cppEval(target.obj, env, genv);
+        const idx = Math.trunc(await cppEval(target.idx, env, genv));
+        if(!Array.isArray(obj) || idx < 0 || idx >= obj.length) throw {__cpperr:{msg:'index out of range', line: st.line}};
+        const cur = obj[idx];
+        obj[idx] = st.op === '++' ? cur + 1 : cur - 1;
+        return st.pre ? obj[idx] : cur;
+      }
+      throw {__cpperr:{msg:'++/-- 目标无效', line: st.line}};
+    }
+    case 'cexpr': await cppEval(st.e, env, genv); return null;
+    case 'cout': {
+      for(const a of st.args){
+        const v = await cppEval(a, env, genv);
+        (st.stream === 'cerr' ? io_e(genv) : io_w(genv))(cppStr(v));
+      }
+      return null;
+    }
+    case 'cin': {
+      for(const tgt of st.targets){
+        if(tgt.t !== 'cname') throw {__cpperr:{msg:'cin >> 目标必须是变量', line: st.line}};
+        if(!nameInEnv(env, tgt.name) && !(genv && tgt.name in genv))
+          throw {__cpperr:{msg:"'" + tgt.name + "' was not declared in this scope", line: st.line}};
+        const tok = await cppReadToken(genv);
+        const decl = genv.__decls && genv.__decls[tgt.name];
+        const ty = decl || 'int';
+        if(ty === 'string') cppSet(env, tgt.name, tok);
+        else {
+          const n = Number(tok);
+          if(isNaN(n)) throw {__cpperr:{msg:'cin 输入无法解析为数值: ' + tok, line: st.line}};
+          cppSet(env, tgt.name, n);
+        }
+      }
+      return null;
+    }
+    case 'cif': {
+      if(cppTruth(await cppEval(st.cond, env, genv))) await cppExecBlock(st.body, env, genv);
+      else if(st.orelse) await cppExecBlock(st.orelse, env, genv);
+      return null;
+    }
+    case 'cwhile': {
+      let n = 0;
+      while(cppTruth(await cppEval(st.cond, env, genv))){
+        if(++n > 100000) throw {__cpperr:{msg:'while 循环超过 100000 次 (模拟限制)', line: st.line}};
+        try{ await cppExecBlock(st.body, env, genv); }
+        catch(x){
+          if(x && x.__ctrl === 'break') return null;
+          if(x && x.__ctrl === 'continue') continue;
+          throw x;
+        }
+      }
+      return null;
+    }
+    case 'cfor': {
+      if(st.init) await cppExec(st.init, env, genv);
+      let n = 0;
+      for(;;){
+        if(st.cond && !cppTruth(await cppEval(st.cond, env, genv))) return null;
+        if(++n > 100000) throw {__cpperr:{msg:'for 循环超过 100000 次 (模拟限制)', line: st.line}};
+        try{ await cppExecBlock(st.body, env, genv); }
+        catch(x){
+          if(x && x.__ctrl === 'break') return null;
+          if(x && x.__ctrl === 'continue'){ if(st.post) await cppExec(st.post, env, genv); continue; }
+          throw x;
+        }
+        if(st.post) await cppExec(st.post, env, genv);
+      }
+    }
+    case 'crange': {
+      const it = await cppEval(st.iter, env, genv);
+      const seq = Array.isArray(it) ? it.slice() : (typeof it === 'string' ? it.split('') : null);
+      if(!seq) throw {__cpperr:{msg:'range-for 需要 vector 或 string', line: st.line}};
+      for(const item of seq){
+        cppSet(env, st.vname, item);
+        try{ await cppExecBlock(st.body, env, genv); }
+        catch(x){
+          if(x && x.__ctrl === 'break') return null;
+          if(x && x.__ctrl === 'continue') continue;
+          throw x;
+        }
+      }
+      return null;
+    }
+    case 'cret': throw {__ctrl:'cret', v: st.e ? await cppEval(st.e, env, genv) : null};
+  }
+  throw {__cpperr:{msg:'内部: 未知语句 ' + st.t, line: st.line}};
+}
+function io_w(genv){ return genv.__io ? genv.__io.w : (s => Term.write(s)); }
+function io_e(genv){ return genv.__io ? genv.__io.e : (s => Term.write(s)); }
+async function cppReadToken(genv){
+  const rd = genv.__input;
+  if(!rd || !rd.queue.length){
+    const line = await rd.readLine();
+    rd.queue = String(line === undefined ? '' : line).trim().split(/\s+/).filter(Boolean);
+    if(!rd.queue.length) throw {__cpperr:{msg:'cin 输入流已结束 (EOF)', line: CPPLOC.line}};
+  }
+  return rd.queue.shift();
+}
+function nameInEnv(env, name){
+  let e = env;
+  while(e){ if(name in e) return true; e = e.__parent; }
+  return false;
+}
+async function cppRun(prog, io){
+  CPPLOC.line = 1;
+  S.pyDepth = 0;
+  const genv = cppNewEnv(null);
+  genv.__io = io;
+  genv.__input = {queue: [], readLine: readStdin};
+  genv.__decls = {};
+  const F = {
+    to_string: v => cppStr(typeof v === 'number' ? (Number.isInteger(v) ? v : v) : v),
+    stoi: s => { const n = parseInt(cppStr(s), 10); if(isNaN(n)) throw {__cpperr:{msg:'stoi: invalid argument', line: CPPLOC.line}}; return n; },
+    stod: s => { const n = Number(cppStr(s)); if(isNaN(n)) throw {__cpperr:{msg:'stod: invalid argument', line: CPPLOC.line}}; return n; },
+    sqrt: Math.sqrt, pow: Math.pow, abs: Math.abs, fabs: Math.abs, floor: Math.floor, ceil: Math.ceil,
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, log: Math.log, exp: Math.exp,
+    max: (a, b) => cppCmpOrder('>', a, b) ? a : b,
+    min: (a, b) => cppCmpOrder('<', a, b) ? a : b,
+    rand: () => Math.floor(Math.random() * 32768),
+    srand: () => null,
+    strlen: s => s.length,
+    getline: async () => await readStdin()
+  };
+  for(const k of Object.keys(F)) genv[k] = F[k];
+  genv['string'] = '<type>'; genv['vector'] = '<type>';
+  const fnEnv = cppNewEnv(null);
+  for(const f of prog.funcs){
+    fnEnv[f.name] = {__cppfn:{name: f.name, params: f.params, body: f.body, env: fnEnv, genv, ty: f.ty}};
+    genv.__decls[f.name] = 'function';
+  }
+  for(const f of prog.funcs) if(f.name !== 'main') genv.__decls[f.name] = 'function';
+  for(const f of prog.funcs) if(f.params) for(const pm of f.params) genv.__decls[pm.name] = pm.ty;
+  const main = fnEnv['main'];
+  try{
+    const rv = await cppCall(main, []);
+    return typeof rv === 'number' ? Math.trunc(rv) : 0;
+  }catch(x){
+    if(x && x.__ctrl === 'cret') return 0;
+    throw x;
+  }
+}
+
+/* ---------------- go / g++ / gcc 命令 (真实优先, 离线回退) ---------------- */
+def('go', 'Go 真实编译 (官方服务): go run FILE.go | go build FILE.go | go version', async (a, io) => {
+  if(!a.length || a[0] === 'help'){
+    io.w('用法: go run FILE.go — 官方编译服务真实运行 · go build FILE.go — 编译检查并生成 ./ 产物 · go version\n');
+    return 0;
+  }
+  if(a[0] === 'version'){ io.w('go version go1.23 (官方编译服务 play.golang.org · 真实) linux/amd64\n'); return 0; }
+  if(a[0] === 'env'){ io.w('GOOS="linux"\nGOARCH="amd64"\nGOVERSION="go1.23 (官方编译服务)"\n'); return 0; }
+  if(a[0] === 'run' || a[0] === 'build'){
+    const f = a.find(x => x.endsWith('.go'));
+    if(!f){ io.e('go: 没有找到 .go 文件参数\n'); return 2; }
+    const src = FS.read(f, S.cwd);
+    if(src === null){ io.e('go: ' + f + ': 没有那个文件或目录\n'); return 2; }
+    const base = FS.norm(f, S.cwd).split('/').pop();
+    const srcAbs = FS.norm(f, S.cwd);
+    if(a[0] === 'build'){
+      const r = await Runtimes.run('gocheck', {code: src});
+      if(!r.fallback){
+        if(r.stopped) return 130;
+        if(!r.ok) return 1;
+        const oIdx = a.indexOf('-o');
+        const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
+        FS.writeExec(out, 'goreal', srcAbs, S.cwd);
+        io.w(A.gray + '(编译检查通过 · 产物 ' + out + ' 由官方服务真实执行)' + A.R + '\n');
+        return 0;
+      }
+      io.e(A.gray + '[真实编译服务不可用 (' + r.reason + ') — 回退内置模拟检查]' + A.R + '\n');
+      let prog;
+      try{ prog = goParse(src); }
+      catch(e){
+        if(e && e.__goerr){
+          io.e('# command-line-arguments\n' + base + ':' + e.__goerr.line + ':' + e.__goerr.col + ': ' + e.__goerr.msg + '\n');
+          return 1;
+        }
+        io.e('go: 内部错误: ' + (e && e.message || e) + '\n');
+        return 1;
+      }
+      const oIdx = a.indexOf('-o');
+      const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : base.replace(/\.go$/, '');
+      FS.writeExec(out, 'go', srcAbs, S.cwd);
+      return 0;
+    }
+    const r = await Runtimes.run('go', {code: src});
+    if(!r.fallback) return r.stopped ? 130 : (r.ok ? 0 : 1);
+    io.e(A.gray + '[真实 Go 编译服务不可用 (' + r.reason + ') — 已回退内置模拟解释器 (常用语法子集)]' + A.R + '\n');
+    let prog;
+    try{ prog = goParse(src); }
+    catch(e){
+      if(e && e.__goerr){
+        io.e('# command-line-arguments\n' + base + ':' + e.__goerr.line + ':' + e.__goerr.col + ': ' + e.__goerr.msg + '\n');
+        return 1;
+      }
+      io.e('go: 内部错误: ' + (e && e.message || e) + '\n');
+      return 1;
+    }
+    try{ await goRun(prog, io); return 0; }
+    catch(x){
+      if(x && x.__panic){
+        io.e('panic: ' + x.__panic.msg + '\n\ngoroutine 1 [running]:\nmain.main()\n\t' + srcAbs + ':' + (x.__panic.line || 1) + ' +0x1a\n');
+        return 2;
+      }
+      io.e('go: 内部错误: ' + (x && x.message || x) + '\n');
+      return 1;
+    }
+  }
+  io.e('go: 未知子命令 "' + a[0] + '" (支持: run / build / version / env)\n');
+  return 2;
+});
+async function cppBuildCmd(a, io){
+  if(a[0] === '--version' || a[0] === '-v'){
+    io.w('g++ 13.2.0 (真实编译 · godbolt.org 执行服务) — 完整 C++20: STL/模板/类/异常\n离线回退: 内置子集编译器 (常用语法)\n');
+    return 0;
+  }
+  const src = a.find(x => /\.(cpp|cc|cxx|c)$/i.test(x));
+  if(!src){ io.e('g++: fatal error: 没有输入文件\ncompilation terminated.\n'); return 1; }
+  const srcText = FS.read(src, S.cwd);
+  if(srcText === null){
+    io.e('g++: error: ' + src + ': 没有那个文件或目录\ncompilation terminated.\n');
+    return 1;
+  }
+  const r = await Runtimes.run('cppcheck', {code: srcText, fileName: FS.norm(src, S.cwd).split('/').pop()});
+  if(!r.fallback){
+    if(r.stopped) return 130;
+    if(!r.ok) return 1;
+    const oIdx = a.indexOf('-o');
+    const out = oIdx >= 0 ? (a[oIdx + 1] || 'a.out') : 'a.out';
+    FS.writeExec(out, 'cppreal', FS.norm(src, S.cwd), S.cwd);
+    io.w(A.gray + '(真实 g++ 编译通过 · ./ ' + out + ' 真实执行)' + A.R + '\n');
+    return 0;
+  }
+  io.e(A.gray + '[真实 g++ 服务不可用 (' + r.reason + ') — 回退内置模拟编译]' + A.R + '\n');
+  const oIdx2 = a.indexOf('-o');
+  const out2 = oIdx2 >= 0 ? (a[oIdx2 + 1] || 'a.out') : 'a.out';
+  FS.writeExec(out2, 'cpp', FS.norm(src, S.cwd), S.cwd);
+  return 0;
+}
+def('g++', '真实编译 C++ (godbolt g++): g++ FILE.cpp -o NAME 然后 ./NAME', async (a, io) => cppBuildCmd(a, io));
+def('gcc', '真实编译 C (按 C++20 处理): gcc FILE.c -o NAME', async (a, io) => cppBuildCmd(a, io));
+
+/* ============================================================
+ * 真实运行时层 (v2)
+ *  - python3 → Pyodide (CPython WASM, 官方发行版, 支持 pip 包导入)
+ *  - g++/gcc → godbolt.org 真实 g++ 13.2 (完整 C++20: STL/模板/类/异常)
+ *  - go      → Go 官方编译服务 play.golang.org/compile (CORS 开放)
+ *  全部运行在 Web Worker: 死循环可 ■停止/Ctrl+C, 不卡界面
+ *  任一运行时不可用 → 自动回退内置模拟解释器 (离线可用)
+ * ============================================================ */
+function workerMain(){
+  let pyodide = null, pyLoading = null;
+  const post = (m) => self.postMessage(m);
+  function loadScript(url){
+    return new Promise((res, rej) => { try{ importScripts(url); res(); }catch(e){ rej(e); } });
+  }
+  function stdinProvider(text){
+    const lines = String(text || '').split('\n');
+    let li = 0;
+    return () => (li < lines.length ? lines[li++] : undefined);
+  }
+  async function ensurePy(){
+    if(pyodide) return pyodide;
+    if(!pyLoading){
+      post({type:'status', text:'正在下载真实 Python 运行时 (Pyodide · CPython WASM, 约 10MB, 首次 10~30 秒)...'});
+      pyLoading = loadScript('https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js')
+        .then(() => self.loadPyodide({indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/'}))
+        .then((p) => {
+          pyodide = p;
+          p.setStdout({batched: (s) => post({type:'out', stream:'out', text: s + '\n'})});
+          p.setStderr({batched: (s) => post({type:'out', stream:'err', text: s + '\n'})});
+          post({type:'status', text:''});
+          return p;
+        });
+    }
+    return pyLoading;
+  }
+  async function goCompile(code, checkOnly){
+    post({type:'status', text:'正在提交到 Go 官方编译服务 (play.golang.org)...'});
+    const res = await fetch('https://play.golang.org/compile', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams({version: '2', body: String(code), withVet: 'true'}).toString()
+    });
+    post({type:'status', text:''});
+    if(!res.ok) throw new Error('Go 编译服务 HTTP ' + res.status);
+    const data = await res.json();
+    if(data.Errors){
+      post({type:'out', stream:'err', text: String(data.Errors) + (data.Errors.endsWith('\n') ? '' : '\n')});
+      return false;
+    }
+    if(!checkOnly){
+      for(const ev of (data.Events || [])){
+        post({type:'out', stream: ev.Kind === 'stderr' ? 'err' : 'out', text: ev.Message || ''});
+      }
+    }
+    return true;
+  }
+  function stripA(s){ return String(s).replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''); }
+  async function cppRun(code, stdin, exec, fileName){
+    post({type:'status', text:'正在提交到真实 g++ 编译执行服务 (godbolt.org)...'});
+    const res = await fetch('https://godbolt.org/api/compiler/g132/compile', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+      body: JSON.stringify({
+        source: String(code),
+        options: {
+          userArguments: '-std=c++20 -O1',
+          executeParameters: {args: [], stdin: String(stdin || '')},
+          filters: {execute: !!exec},
+          compilerOptions: {executorRequest: true}
+        }
+      })
+    });
+    post({type:'status', text:''});
+    if(!res.ok) throw new Error('godbolt HTTP ' + res.status);
+    const d = await res.json();
+    const fn = fileName || 'main.cpp';
+    const br = d.buildResult || {};
+    if(br.code !== undefined && br.code !== 0){
+      const errs = (br.stderr || []).map((s) => stripA(s.text || '')).join('');
+      post({type:'out', stream:'err', text: errs.replace(/<source>/g, fn) + (errs.endsWith('\n') ? '' : '\n')});
+      return {ok: false, code: 1};
+    }
+    if(exec){
+      for(const s of (d.stdout || [])){
+        const t = s.text || '';
+        post({type:'out', stream:'out', text: t.endsWith('\n') ? t : t + '\n'});
+      }
+      for(const s of (d.stderr || [])) post({type:'out', stream:'err', text: stripA(s.text || '')});
+      return {ok: true, code: typeof d.code === 'number' ? d.code : 0};
+    }
+    return {ok: true, code: 0};
+  }
+  self.onmessage = async (ev) => {
+    const msg = ev.data || {};
+    try{
+      if(msg.op === 'pyfile' || msg.op === 'pyexpr'){
+        const p = await ensurePy();
+        p.setStdin({stdin: stdinProvider(msg.stdin)});
+        try{ await p.runPythonAsync('import sys; sys.argv = ' + JSON.stringify(msg.argv || ['main.py'])); }catch(e){}
+        if(msg.op === 'pyfile'){
+          try{ await p.loadPackagesFromImports(msg.code); }catch(e){ /* 缺包错误由真正运行时报告 */ }
+        }
+        try{
+          const r = await p.runPythonAsync(msg.code);
+          if(msg.op === 'pyexpr' && r !== undefined && r !== null){
+            post({type:'out', stream:'out', text: (typeof r.toString === 'function' ? r.toString() : String(r)) + '\n'});
+          }
+          if(r && typeof r.destroy === 'function'){ try{ r.destroy(); }catch(e){} }
+          post({type:'done', ok:true, code:0});
+        }catch(e){
+          post({type:'out', stream:'err', text: (e.message || String(e)) + (/\n$/.test(e.message || '') ? '' : '\n')});
+          post({type:'done', ok:false, code:1});
+        }
+        return;
+      }
+      if(msg.op === 'cpp' || msg.op === 'cppcheck'){
+        const r = await cppRun(msg.code, msg.stdin, msg.op === 'cpp', msg.fileName);
+        post({type:'done', ok: r.ok, code: r.code});
+        return;
+      }
+      if(msg.op === 'go' || msg.op === 'gocheck'){
+        const ok = await goCompile(msg.code, msg.op === 'gocheck');
+        post({type:'done', ok, code: ok ? 0 : 1});
+        return;
+      }
+      post({type:'done', ok:false, code:2});
+    }catch(e){
+      post({type:'fallback', reason: (e && e.message || String(e))});
+    }
+  };
+}
+
+/* ---------------- 主线程运行时管理 ---------------- */
+const RT_URL = {pyodide: 'v0.26.4', cm: '5.65.16'};
+const Runtimes = {
+  worker: null, busy: false, onDone: null, fellback: false, fbReason: '',
+  supported(){
+    return typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined'
+      && typeof document !== 'undefined';
+  },
+  ensure(){
+    if(this.worker) return this.worker;
+    const blob = new Blob(['(' + workerMain.toString() + ')();'], {type: 'application/javascript'});
+    this.worker = new Worker(URL.createObjectURL(blob));
+    this.worker.onmessage = (ev) => Runtimes.onmsg(ev.data);
+    this.worker.onerror = () => Runtimes.onmsg({type:'fallback', reason:'Worker 启动失败'});
+    return this.worker;
+  },
+  onmsg(m){
+    if(!m || typeof m !== 'object') return;
+    if(m.type === 'status'){ setRtStatus(m.text); return; }
+    if(m.type === 'out'){
+      Term.write(m.stream === 'err' ? A.red + m.text + A.R : m.text);
+      try{ const w = document.getElementById('termwrap'); w.scrollTop = w.scrollHeight; }catch(e){}
+      return;
+    }
+    if(m.type === 'fallback'){
+      this.fellback = true;
+      this.fbReason = m.reason || '网络不可用';
+      setRtStatus('');
+      this.busy = false;
+      updateStopBtn();
+      const cb2 = this.onDone;
+      this.onDone = null;
+      if(cb2) cb2({ok: false, code: 1});
+      return;
+    }
+    if(m.type === 'done'){
+      setRtStatus('');
+      this.busy = false;
+      updateStopBtn();
+      const cb = this.onDone;
+      this.onDone = null;
+      if(cb) cb(m);
+      return;
+    }
+  },
+  run(op, payload){
+    if(this.busy) return Promise.resolve({fallback: true, reason: '已有程序在运行 (■停止 或 Ctrl+C 中止)'});
+    if(!this.supported()) return Promise.resolve({fallback: true, reason: '环境无 Web Worker'});
+    let w;
+    try{ w = this.ensure(); }
+    catch(e){ return Promise.resolve({fallback: true, reason: (e && e.message || 'Worker 创建失败')}); }
+    this.fellback = false;
+    this.fbReason = '';
+    return new Promise((resolve) => {
+      this.onDone = (m) => resolve(this.fellback
+        ? {fallback: true, reason: this.fbReason, ok: false, code: 1}
+        : {ok: !!m.ok, code: m.code || 0});
+      this.busy = true;
+      updateStopBtn();
+      w.postMessage(Object.assign({op}, payload || {}));
+    });
+  },
+  stop(){
+    if(!this.busy) return;
+    const cb = this.onDone;
+    this.onDone = null;
+    this.busy = false;
+    if(this.worker){ this.worker.terminate(); this.worker = null; }
+    setRtStatus('');
+    updateStopBtn();
+    Term.write(A.byellow + '^C (已终止运行中的程序)' + A.R + '\n');
+    if(cb) cb({stopped: true});
+  },
+  wireUI(){
+    try{
+      const bar = document.getElementById('toolbar');
+      if(bar && !document.getElementById('btn-stop')){
+        const sep = document.createElement('span');
+        sep.className = 'sep';
+        sep.textContent = '│';
+        bar.appendChild(sep);
+        const bStd = document.createElement('button');
+        bStd.id = 'btn-stdin';
+        bStd.textContent = 'stdin';
+        bStd.title = '程序标准输入 — input() / cin >> / scanf 从这里读取 (先填好再运行)';
+        bStd.addEventListener('click', () => {
+          const p = document.getElementById('stdin-panel');
+          if(p){ p.hidden = !p.hidden; if(!p.hidden){ const t = document.getElementById('stdin-ta'); if(t) t.focus(); } }
+        });
+        bar.appendChild(bStd);
+        const bStop = document.createElement('button');
+        bStop.id = 'btn-stop';
+        bStop.textContent = '■ 停止';
+        bStop.title = '终止正在运行的程序 (Ctrl+C 亦可)';
+        bStop.style.display = 'none';
+        bStop.addEventListener('click', () => Runtimes.stop());
+        bar.appendChild(bStop);
+      }
+      const kb = document.getElementById('kb');
+      if(kb) kb.addEventListener('keydown', (e) => {
+        if((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C') && Runtimes.busy){
+          e.preventDefault();
+          Runtimes.stop();
+        }
+      });
+      ensureCodeMirror();
+    }catch(e){}
+  }
+};
+function updateStopBtn(){
+  try{
+    const b = document.getElementById('btn-stop');
+    if(b) b.style.display = Runtimes.busy ? '' : 'none';
+  }catch(e){}
+}
+function setRtStatus(text){
+  try{
+    const el = document.getElementById('rt-status');
+    if(!el) return;
+    el.hidden = !text;
+    el.textContent = text ? '⏳ ' + text : '';
+  }catch(e){}
+}
+function getStdinText(){
+  try{
+    const t = document.getElementById('stdin-ta');
+    return t && t.value ? t.value : '';
+  }catch(e){ return ''; }
+}
+
+/* ---------------- CodeMirror 编辑器 (CDN, 降级 textarea) ---------------- */
+const CM_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/codemirror/' + RT_URL.cm;
+function cmTag(url, isCss){
+  return new Promise((res) => {
+    let el;
+    if(isCss){
+      el = document.createElement('link');
+      el.rel = 'stylesheet';
+      el.href = url;
+    } else {
+      el = document.createElement('script');
+      el.src = url;
+    }
+    el.onload = () => res(true);
+    el.onerror = () => res(false);
+    document.head.appendChild(el);
+  });
+}
+function ensureCodeMirror(){
+  if(typeof document === 'undefined') return Promise.resolve(false);
+  if(window.CodeMirror) return Promise.resolve(true);
+  if(!ensureCodeMirror._p){
+    ensureCodeMirror._p = (async () => {
+      cmTag(CM_BASE + '/codemirror.min.css', true);
+      if(!await cmTag(CM_BASE + '/codemirror.min.js')) return false;
+      await cmTag(CM_BASE + '/mode/python/python.min.js');
+      await cmTag(CM_BASE + '/mode/go/go.min.js');
+      await cmTag(CM_BASE + '/mode/clike/clike.min.js');
+      await cmTag(CM_BASE + '/mode/markdown/markdown.min.js');
+      return !!window.CodeMirror;
+    })();
+  }
+  return ensureCodeMirror._p;
+}
+function cmModeFor(path){
+  if(/\.py$/i.test(path)) return 'text/x-python';
+  if(/\.go$/i.test(path)) return 'go';
+  if(/\.(cpp|cc|cxx|c|h|hpp)$/i.test(path)) return 'text/x-c++src';
+  if(/\.(md|markdown)$/i.test(path)) return 'markdown';
+  return 'text/plain';
+}
+
+/* ---------------- 示例文件 ---------------- */
+const PY_HELLO = [
+'# hello.py — SamJS Python 模拟解释器示例',
+'name = "SamJS"',
+'print("Hello,", name + "!")',
+'',
+'def greet(who, times=1):',
+'    for i in range(times):',
+"        print(f\"[{i + 1}] Hello, {who}!\")",
+'',
+'greet("Alpine", 3)',
+'',
+'nums = [5, 3, 8, 1]',
+'nums.sort()',
+'print("sorted:", nums, "sum:", sum(nums))',
+'',
+'info = {"os": "SamJS Linux", "lang": "CPython/Pyodide"}',
+'for k, v in info.items():',
+'    print(f"  {k}: {v}")',
+'',
+'if sum(nums) > 15:',
+'    print("sum > 15")',
+'else:',
+'    print("sum <= 15")',
+''
+].join('\n');
+const PY_FIB = [
+'# fib.py — 递归 + 循环 + 多重赋值',
+'def fib(n):',
+'    if n < 2:',
+'        return n',
+'    return fib(n - 1) + fib(n - 2)',
+'',
+'row = []',
+'for i in range(1, 11):',
+'    row.append(fib(i))',
+'print("fib:", row)',
+'',
+'a, b = 0, 1',
+'while a < 100:',
+'    print(a, end=" ")',
+'    a, b = b, a + b',
+'print()',
+''
+].join('\n');
+const GO_HELLO = [
+'// hello.go — 官方编译服务真实运行 (play.golang.org)',
+'package main',
+'',
+'import "fmt"',
+'',
+'func add(a int, b int) int {',
+'\treturn a + b',
+'}',
+'',
+'func main() {',
+'\tfmt.Println("Hello from Go (real compiler)!")',
+'\tsum := 0',
+'\tfor i := 1; i <= 10; i++ {',
+'\t\tsum += i',
+'\t}',
+'\tfmt.Println("1+2+...+10 =", sum)',
+'\tnums := []int{5, 3, 8, 1}',
+'\tfmt.Println("nums:", nums, "len:", len(nums))',
+'\tfmt.Printf("add(nums[0], nums[1]) = %d\\n", add(nums[0], nums[1]))',
+'\tif sum > 50 {',
+'\t\tfmt.Println("sum > 50")',
+'\t} else {',
+'\t\tfmt.Println("sum <= 50")',
+'\t}',
+'}',
+''
+].join('\n');
+const CPP_HELLO = [
+'// hello.cpp — 真实 g++ 13.2 编译执行 (godbolt.org)',
+'#include <iostream>',
+'#include <vector>',
+'#include <string>',
+'using namespace std;',
+'',
+'int square(int x) {',
+'    return x * x;',
+'}',
+'',
+'int main() {',
+'    cout << "Hello from C++ (real semantics)!" << endl;',
+'    int sum = 0;',
+'    for (int i = 1; i <= 10; i++) {',
+'        sum += i;',
+'    }',
+'    cout << "sum = " << sum << endl;',
+'    vector<int> nums;',
+'    nums.push_back(5);',
+'    nums.push_back(3);',
+'    nums.push_back(8);',
+'    cout << "size = " << nums.size() << ", square(6) = " << square(6) << endl;',
+'    string lang = "cpp";',
+'    cout << "lang: " << lang + " (real)" << endl;',
+'    return 0;',
+'}',
+''
+].join('\n');
+const PY_REAL = [
+'# real_py.py — 真实 CPython (Pyodide) 能力演示: 类/异常/标准库/推导式',
+'# 注: 离线回退的内置模拟解释器不支持这些特性, 会明确报错',
+'import hashlib, json',
+'',
+'class Animal:',
+'    def __init__(self, name, sound):',
+'        self.name = name',
+'        self.sound = sound',
+'',
+'    def speak(self):',
+'        return f"{self.name} 说: {self.sound}"',
+'',
+'zoo = [Animal("猫", "喵"), Animal("狗", "汪")]',
+'for a in zoo:',
+'    print(a.speak())',
+'',
+'try:',
+'    1 / 0',
+'except ZeroDivisionError as e:',
+'    print("捕获异常:", e)',
+'',
+'print("md5(samjs) =", hashlib.md5(b"samjs").hexdigest())',
+'print(json.dumps({"os": "SamJS Linux", "engine": "CPython WASM"}, ensure_ascii=False))',
+'',
+'def primes(n):',
+'    return [x for x in range(2, n) if all(x % p for p in range(2, int(x ** 0.5) + 1))]',
+'',
+'print("100以内素数:", primes(100))',
+''
+].join('\n');
+const GO_REAL = [
+'// real_go.go — 官方 Go 编译器能力演示: map/sort/strings (需联网)',
+'package main',
+'',
+'import (',
+'\t"fmt"',
+'\t"sort"',
+'\t"strings"',
+')',
+'',
+'func wordFreq(s string) map[string]int {',
+'\tm := map[string]int{}',
+'\tfor _, w := range strings.Fields(s) {',
+'\t\tm[w]++',
+'\t}',
+'\treturn m',
+'}',
+'',
+'func main() {',
+'\tfreq := wordFreq("go is fun go is fast")',
+'\tkeys := []string{}',
+'\tfor k := range freq {',
+'\t\tkeys = append(keys, k)',
+'\t}',
+'\tsort.Strings(keys)',
+'\tfor _, k := range keys {',
+'\t\tfmt.Printf("%-6s %d\\n", k, freq[k])',
+'\t}',
+'\tvar b strings.Builder',
+'\tb.WriteString("real ")',
+'\tb.WriteString("go compiler")',
+'\tfmt.Println(b.String())',
+'}',
+''
+].join('\n');
+const CPP_REAL = [
+'// real_cpp.cpp — 真实 g++ 13.2 编译执行 (godbolt.org): 完整 C++20/STL, 需联网',
+'#include <algorithm>',
+'#include <iostream>',
+'#include <map>',
+'#include <string>',
+'#include <vector>',
+'using namespace std;',
+'',
+'class Counter {',
+'    int value;',
+'public:',
+'    Counter(int v) : value(v) {}',
+'    void inc() { value++; }',
+'    int get() const { return value; }',
+'};',
+'',
+'int main() {',
+'    vector<string> langs = {"python3", "go", "c++"};',
+'    sort(langs.begin(), langs.end());',
+'    map<string, int> m;',
+'    m["samjs"] = 2026;',
+'    Counter c(41);',
+'    c.inc();',
+'    cout << "count = " << c.get() << endl;',
+'    for (const auto& s : langs) cout << "lang: " << s << endl;',
+'    cout << "map[samjs] = " << m["samjs"] << endl;',
+'    string s = "real";',
+'    s += " g++ 13.2 (STL)";',
+'    cout << s << endl;',
+'    return 0;',
+'}',
+''
+].join('\n');
+const WELCOME_MD = [
+'# SamJS Linux v2',
+'',
+'浏览器里的 Linux 终端 + **真实编译运行**:',
+'',
+'- python3 = 真实 CPython (Pyodide WASM, 支持 import numpy 等包)',
+'- go run  = Go 官方编译服务 (play.golang.org, 完整 Go 语言)',
+'- g++    = 真实 g++ 13.2 (godbolt.org, 完整 C++20/STL)',
+'- 离线时自动回退到内置模拟解释器 (常用语法子集)',
+'',
+'- stdin:  工具栏 stdin 面板 → input()/cin >> 从这里读',
+'- 停止:   死循环用 ■停止 或 Ctrl+C 中止 (Web Worker)',
+'- 示例:  python3 hello.py · python3 real_py.py · go run real_go.go · g++ real_cpp.cpp -o rc && ./rc',
+'- 编辑:  nano real_py.py (代码高亮)',
+'',
+'仓库: https://github.com/samaidev/samjslinux',
+''
+].join('\n');
+
+function factoryFS(){
+  FS.root = D({
+    root: D({
+      'hello.py': F(PY_HELLO),
+      'fib.py': F(PY_FIB),
+      'real_py.py': F(PY_REAL),
+      'hello.go': F(GO_HELLO),
+      'real_go.go': F(GO_REAL),
+      'hello.cpp': F(CPP_HELLO),
+      'real_cpp.cpp': F(CPP_REAL),
+      'readme.md': F(WELCOME_MD)
+    }),
+    etc: D({
+      'motd': F('Welcome to SamJS Linux v2\n\n真实运行时: python3(Pyodide/CPython) · go(官方编译服务) · g++(godbolt 真 g++ 13.2)\n联网自动使用; 离线回退内置模拟解释器\nstdin 输入: 工具栏 stdin 面板 · 中止运行: ■停止 或 Ctrl+C\n'),
+      'os-release': F('NAME="SamJS Linux"\nVERSION=2.0.0\nPRETTY_NAME="SamJS Linux 2.0.0 (真实+模拟双内核)"\n')
+    }),
+    tmp: D({}),
+    usr: D({bin: D({}), local: D({bin: D({})})}),
+    bin: D({'samsh': F('', 0o755), 'python3': F('', 0o755), 'go': F('', 0o755), 'g++': F('', 0o755)})
+  });
+}
+
+/* ---------------- 启动与 UI ---------------- */
+function banner(){
+  Term.write(A.bgreen + '▚▞ SamJS Linux ' + SAM_VERSION + A.R + ' ─ 浏览器里的 Linux 终端 · 真实编译运行\n');
+  Term.write('内核 samsh 5.0 (真实+模拟双内核) · 单文件 · localStorage 持久化\n');
+  Term.write(A.cyan + '真实运行时: ' + A.R + 'python3 → Pyodide/CPython WASM · go → 官方编译服务 · g++ → godbolt 真实 g++ 13.2\n');
+  Term.write(A.gray + '  联网自动使用真实运行时; 离线回退内置模拟 · stdin 面板输入 · ■停止/Ctrl+C 中止运行' + A.R + '\n');
+  Term.write('输入 ' + A.bwhite + 'help' + A.R + ' 查看命令 · 点下方按钮直接运行示例 · 仓库: github.com/samaidev/samjslinux\n\n');
+}
+function renderToolbar(){
+  const bar = document.getElementById('toolbar');
+  const items = [
+    ['help', '帮助'],
+    ['neofetch', 'neofetch'],
+    ['ls', 'ls'],
+    ['sep', null],
+    ['nano real_py.py', 'nano real_py.py'],
+    ['python3 hello.py', 'python3 hello.py'],
+    ['python3 real_py.py', 'python3 real_py.py'],
+    ['sep', null],
+    ['go run hello.go', 'go run hello.go'],
+    ['g++ real_cpp.cpp -o rc && ./rc', 'g++ real_cpp.cpp -o rc && ./rc'],
+    ['sep', null],
+    ['cat readme.md', 'readme'],
+    ['clear', '清屏']
+  ];
+  bar.innerHTML = '';
+  for(const [cmd, label] of items){
+    if(cmd === 'sep'){
+      const s = document.createElement('span');
+      s.className = 'sep';
+      s.textContent = '│';
+      bar.appendChild(s);
+      continue;
+    }
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.title = cmd;
+    b.addEventListener('click', () => {
+      document.getElementById('kb').focus();
+      submitLine(cmd);
+    });
+    bar.appendChild(b);
+  }
+}
+function wireUI(){
+  const kb = document.getElementById('kb');
+  window.kb = kb;
+  kb.addEventListener('input', () => {
+    if(!kbResolve) return;
+    Term.setInline(kb.value);
+  });
+  kb.addEventListener('keydown', (e) => {
+    if(e.key === 'Enter'){
+      e.preventDefault();
+      const v = kb.value;
+      kb.value = '';
+      if(kbResolve){
+        const r = kbResolve; kbResolve = null;
+        Term.clearInline();
+        Term.write(v + '\n');
+        r(v);
+        return;
+      }
+      submitLine(v);
+      return;
+    }
+    if(e.key === 'ArrowUp'){
+      e.preventDefault();
+      if(S.hist.length && S.histIdx > 0){ S.histIdx--; kb.value = S.hist[S.histIdx]; Term.setInline(kb.value); }
+      return;
+    }
+    if(e.key === 'ArrowDown'){
+      e.preventDefault();
+      if(S.histIdx < S.hist.length - 1){ S.histIdx++; kb.value = S.hist[S.histIdx]; }
+      else { S.histIdx = S.hist.length; kb.value = ''; }
+      Term.setInline(kb.value);
+      return;
+    }
+  });
+  document.getElementById('termwrap').addEventListener('click', () => kb.focus());
+  document.getElementById('btn-help').addEventListener('click', () => { kb.focus(); submitLine('help'); });
+  document.getElementById('btn-reset').addEventListener('click', () => {
+    if(typeof confirm === 'function' && !confirm('恢复出厂文件系统? 你写入的文件和代码将丢失')) return;
+    kb.focus();
+    submitLine('reset');
+  });
+  const ed = document.getElementById('editor');
+  document.getElementById('ed-save').addEventListener('click', () => Editor.save());
+  document.getElementById('ed-cancel').addEventListener('click', () => Editor.close());
+  document.getElementById('ed-ta').addEventListener('keydown', (e) => {
+    if(e.key === 'Escape'){ e.preventDefault(); Editor.close(); }
+    if((e.ctrlKey || e.metaKey) && e.key === 's'){ e.preventDefault(); Editor.save(); }
+  });
+  document.getElementById('hdr-sub').textContent = 'samsh · ' + S.env.USER + '@' + S.env.HOSTNAME;
+  if(typeof Runtimes !== 'undefined' && Runtimes.wireUI) Runtimes.wireUI();
+}
+function boot(){
+  Term.init();
+  let fresh = true;
+  try{
+    if(typeof localStorage !== 'undefined'){
+      const s = localStorage.getItem(LS_FS);
+      if(s && FS.load(s)) fresh = false;
+    }
+  }catch(e){}
+  if(fresh){ factoryFS(); FS.save(); }
+  try{
+    if(typeof localStorage !== 'undefined'){
+      const h = JSON.parse(localStorage.getItem(LS_HIST) || '[]');
+      if(Array.isArray(h)) S.hist = h;
+    }
+  }catch(e){}
+  banner();
+  renderToolbar();
+  wireUI();
+  Term.setInline(promptStr());
+  const kb = document.getElementById('kb');
+  if(kb) kb.focus();
+}
+if(typeof document !== 'undefined' && typeof document.getElementById === 'function'){
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+}
+
+/* Node 测试导出 */
+if(typeof globalThis !== 'undefined'){
+  globalThis.__SAM = {SAM_VERSION, FS, S, Term, IO, CMDS, def, runLine, execPart, submitLine,
+    promptStr, factoryFS, boot, banner, pyRun, pyParse, pyReplLine, goParse, goRun, cppParse, cppRun,
+    shellTokens, PY_HELLO, PY_FIB, GO_HELLO, CPP_HELLO, PY_REAL, GO_REAL, CPP_REAL, readStdin,
+    setStdinProvider: (f) => { stdinProvider = f; }, Editor, Runtimes, getStdinText};
+}
+</script>
+</body>
+</html>
