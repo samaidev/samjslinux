@@ -303,8 +303,21 @@ function parsePy(toks){
       case 'class': return parseClass();
       case 'try': return parseTry();
       case 'with': return parseWith();
-      case 'at': { // 装饰器
-        err('暂不支持装饰器语法 (@)', t.line);
+      case '@': case 'at': { // 装饰器: @表达式 连续收集, 附着到紧随的 def/class
+        const decos = [];
+        while(at('@') || at('at')){
+          next();
+          skipNlSemis();
+          decos.push(parseExpr());
+          skipNlSemis();
+        }
+        const target = parseStatement();
+        if(Array.isArray(target)){
+          for(const st of target) if(st && (st.t === 'def' || st.t === 'class')) st.decos = decos.concat(st.decos || []);
+          return target;
+        }
+        if(target && (target.t === 'def' || target.t === 'class')){ target.decos = decos.concat(target.decos || []); return target; }
+        err('装饰器后应为 def/class', target && target.line);
         return null;
       }
       default: {
@@ -406,7 +419,21 @@ function parsePy(toks){
     const params = parseParams();
     if(at('->')){ next(); parseExpr(); } // 返回注解忽略
     const body = parseBlock();
-    return {t: 'def', name, params, body, line};
+    // 生成器检测: 函数体内含 yield (不深入嵌套 def/lambda/class)
+    let hasYield = false;
+    (function scan(sts){
+      for(const st of sts){
+        if(!st || typeof st !== 'object') continue;
+        if(st.t === 'yield') hasYield = true;
+        if(st.t === 'def' || st.t === 'lambda' || st.t === 'class') continue;
+        for(const k of Object.keys(st)){
+          const v = st[k];
+          if(Array.isArray(v)){ for(const x of v) if(x && typeof x === 'object' && typeof x.t === 'string') scan([x]); }
+          else if(v && typeof v === 'object' && typeof v.t === 'string') scan([v]);
+        }
+      }
+    })(body);
+    return {t: 'def', name, params, body, line, isGenerator: hasYield};
   }
 
   function parseClass(){
@@ -530,6 +557,12 @@ function parsePy(toks){
     }
     switch(t.t){
       case 'pass': next(); return {t: 'pass', line: t.line};
+      case 'yield': {
+        next();
+        let ye = null;
+        if(!at('NEWLINE') && !at(':') && !at(')') && !at(']') && !at('}') && !at(',') && !at('EOF')) ye = parseExpr();
+        return {t: 'yield', e: ye, line: t.line};
+      }
       case 'break': next(); return {t: 'brk', line: t.line};
       case 'continue': next(); return {t: 'cnt', line: t.line};
       case 'return': {
@@ -933,7 +966,13 @@ function parsePy(toks){
       case 'not': case '-': case '+': return parseFactor();
       case 'lambda': return parseLambda();
       case 'await': err('暂不支持 await', t.line); return null;
-      case 'yield': err('暂不支持 yield 生成器函数 (可改用返回列表)', t.line); return null;
+      case 'yield': {
+        next();
+        let ye = null;
+        // yield [表达式] — 行尾/:/)/] /空 跟随则无值
+        if(!at('NEWLINE') && !at(':') && !at(')') && !at(']') && !at('}') && !at(',') && !at('EOF')) ye = parseExpr();
+        return {t: 'yield', e: ye, line: t.line};
+      }
     }
     err('语法错误: 意外的 ' + tokDesc(t), t.line);
     return null;
@@ -999,6 +1038,12 @@ function parsePy(toks){
         }
         if(s[i] === '}') i++;
         else if(depth !== 0) err('f-string 表达式未闭合', line);
+        // 自文档表达式: {x = } → 输出 "x = " + repr(x) (尾部 '=' 但前一个字符不是比较符)
+        const eqM = /^(.+?[^=!<>])(=)(\s*)$/.exec(expr);
+        if(eqM && eqM[1].trim() !== '' && !/[=!<>]$/.test(eqM[1].trimEnd())){
+          parts.push({expr: eqM[1], spec, conv, dbgText: eqM[1] + '=' + eqM[3]});
+          continue;
+        }
         parts.push({expr, spec, conv});
         continue;
       }
@@ -1227,6 +1272,8 @@ function bindMethod(inst, fn){
   return fn;
 }
 function getAttr(obj, name, iv){
+  // PyNative 可挂属性(chain.from_iterable 等命名空间成员)
+  if(obj && obj.__native && obj.attrs && obj.attrs.has(name)) return obj.attrs.get(name);
   if(obj && obj.__pyinst){
     if(obj.attrs.has(name)) return obj.attrs.get(name);
     const m = lookupClass(obj.cls, name);
@@ -1306,6 +1353,7 @@ function pyRepr(v, depth){
   if(v && v.__native) return '<built-in function ' + v.name + '>';
   if(v && v.__bound) return '<bound method ' + (v.fn.name || '?') + '>';
   if(v && v.__pyclass) return "<class '" + v.name + "'>";
+  if(v && v.__genalias) return (v.base && v.base.name || 'typing') + '[' + pyRepr(v.arg, depth + 1) + ']';
   if(v && v.__pymod) return "<module '" + v.name + "'>";
   if(v && v.__pyinst){
     const m = lookupClass(v.cls, '__repr__') || lookupClass(v.cls, '__str__');
@@ -1431,6 +1479,11 @@ class Interp {
   /* --- 语句执行 --- */
   exec(st, env){
     switch(st.t){
+      case 'yield': {
+        const yv = st.e ? this.eval(st.e, env) : null;
+        if(this.genStack && this.genStack.length) this.genStack[this.genStack.length - 1].push(yv);
+        return;
+      }
       case 'expr': this.eval(st.e, env); return;
       case 'assign': {
         const val = this.eval(st.e, env);
@@ -1476,8 +1529,15 @@ class Interp {
       }
       case 'def': {
         const defs = st.params.filter(pp => pp.def).map(pp => this.eval(pp.def, env));
-        const fn = new PyFunc({name: st.name, params: st.params, body: st.body, env, defs, iv: this});
+        let fn = new PyFunc({name: st.name, params: st.params, body: st.body, env, defs, iv: this, isGenerator: !!st.isGenerator});
         env.setGlobalAware(st.name, fn, this.modEnv);
+        if(st.decos && st.decos.length){
+          for(const d of st.decos){
+            const dv = this.eval(d, env);
+            fn = callValue(dv, [fn], {}, 0) || fn;
+            env.setGlobalAware(st.name, fn, this.modEnv);
+          }
+        }
         return;
       }
       case 'class': {
@@ -1673,7 +1733,19 @@ class Interp {
   importModule(name, line){
     if(this.modCache.has(name)) return this.modCache.get(name);
     const factories = globalThis.__pyModules || {};
-    if(!factories[name]) throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)");
+    if(!factories[name]){
+      // 子模块导入: collections.abc → 先导入父模块, 再取其属性命名空间
+      const dot = name.lastIndexOf('.');
+      if(dot > 0){
+        const parentName = name.slice(0, dot);
+        try {
+          const parent = this.importModule(parentName, line);
+          const sub = parent.ns && parent.ns.get(name.slice(dot + 1));
+          if(sub){ this.modCache.set(name, sub); return sub; }
+        } catch(e2){ /* 父模块不存在则按原逻辑报错 */ }
+      }
+      throw new PyErr('ModuleNotFoundError', "No module named '" + name + "' (自研引擎内置: math random json hashlib string time datetime re itertools collections functools os sys statistics)");
+    }
     const mod = factories[name](this);
     this.modCache.set(name, mod);
     return mod;
@@ -1777,6 +1849,17 @@ class Interp {
     let s = '';
     for(const part of e.parts){
       if(part.lit !== undefined){ s += part.lit; continue; }
+      if(part.dbgText !== undefined){
+        // {x = } 自文档: 原文 + '=' + 默认 repr (显式 conv/spec 优先)
+        let v;
+        try { v = this.eval(globalThis.__pyParseExprSnippet(part.expr, e.line), env); }
+        catch(err2){ if(err2 instanceof LexErr) throw new PyErr('SyntaxError', 'f-string 表达式无效: ' + part.expr); throw err2; }
+        s += part.dbgText;
+        if(part.conv === 's') s += pyStr(v);
+        else if(part.spec) s += fmtValue(v, part.spec);
+        else s += pyRepr(v, 0);
+        continue;
+      }
       let v;
       try { v = this.eval(globalThis.__pyParseExprSnippet(part.expr, e.line), env); }
       catch(err2){ if(err2 instanceof LexErr) throw new PyErr('SyntaxError', 'f-string 表达式无效: ' + part.expr); throw err2; }
@@ -1903,6 +1986,10 @@ class Interp {
       }
     }
     if(v && v.__isiter) return v;
+    if(v && v.__deque){
+      let i = 0;
+      return {next(){ if(i >= v.a.length) throw new StopIt(); return v.a[i++]; }};
+    }
     throw new PyErr('TypeError', "'" + typeName(v) + "' object is not iterable");
   }
 
@@ -1923,6 +2010,11 @@ class Interp {
         const f = lookupClass(b.cls, nm);
         if(f) return callValue(bindMethod(b, f), [a], {}, line);
       }
+    }
+    // bool 是 int 子类: 算术/位运算中 True/False → 1/0 (True + 's' 仍为 TypeError)
+    if(op === '+' || op === '-' || op === '*' || op === '/' || op === '//' || op === '%' || op === '**' || op === '&' || op === '|' || op === '^' || op === '<<' || op === '>>'){
+      if(typeof a === 'boolean') a = a ? 1 : 0;
+      if(typeof b === 'boolean') b = b ? 1 : 0;
     }
     if(op === '+'){
       if(typeof a === 'string' && typeof b === 'string') return a + b;
@@ -2114,6 +2206,8 @@ function pyIndexNorm(k, len){
 }
 
 function pyGetIndex(o, k, line){
+  // 元组索引 m[i, j] → 嵌套链式索引 (numpy 风格)
+  if(k && k.__tup){ let cur = o; for(const part of k.a) cur = pyGetIndex(cur, part, line); return cur; }
   if(Array.isArray(o)){
     if(typeof k === 'number') return o[pyIndexNorm(k, o.length)];
     throw new PyErr('TypeError', 'list 索引必须是 int');
@@ -2153,6 +2247,9 @@ function pyGetIndex(o, k, line){
     const m = lookupClass(o.cls, '__getitem__');
     if(m) return callValue(bindMethod(o, m), [k], {}, line);
   }
+  // 泛型别名: typing.List[int] / collections.abc.Sequence[T] — 类型占位下标
+  if(o && (o.__abcname || o.__genalias || o.__typvar || (o.__pyclass && o.kind === 'dummy')))
+    return {__genalias: true, base: o, arg: k};
   throw new PyErr('TypeError', "'" + typeName(o) + "' object is not subscriptable");
 }
 
@@ -2360,6 +2457,18 @@ function callValue(f, args, kw, line){
           fenv.setLocal(pp.name, d);
         }
       }
+      if(f.isGenerator){
+        // 生成器: 急切物化 — yield 值收集为列表返回 (有界生成器语义完备)
+        if(!iv.genStack) iv.genStack = [];
+        const collected = [];
+        iv.genStack.push(collected);
+        try {
+          iv.execBlock(f.body, fenv);
+        } finally {
+          iv.genStack.pop();
+        }
+        return collected;
+      }
       try {
         iv.execBlock(f.body, fenv);
         return null;
@@ -2424,6 +2533,9 @@ globalThis.__pyIter = (iv, v, line) => iv.iterOf(v, line);
 globalThis.__pyFmtValue = fmtValue;
 globalThis.__pyExcParents = EXC_PARENTS;
 globalThis.__pyHashKey = hashKey;
+globalThis.__pyGetIndex = pyGetIndex;
+globalThis.__pySetIndex = pySetIndex;
+globalThis.__pyIndexNorm = pyIndexNorm;
 })();
 /* ============================================================
  * SamJS 自研 Python 引擎 — 第 3 部分：内建函数 + 手写标准库
@@ -2439,7 +2551,9 @@ const callValue = globalThis.__pyCall, getAttr = globalThis.__pyGetAttr, setAttr
       pyTruth = globalThis.__pyTruth, pyEq = globalThis.__pyEq, pyStr = globalThis.__pyStr,
       pyRepr = globalThis.__pyRepr, typeName = globalThis.__pyType, hashKey = globalThis.__pyHashKey,
       fmtValue = globalThis.__pyFmtValue, EXC_PARENTS = globalThis.__pyExcParents,
-      pyToNum = globalThis.__pyToNum, strToBytes = globalThis.__pyStrToBytes;
+      pyToNum = globalThis.__pyToNum, strToBytes = globalThis.__pyStrToBytes,
+      pyGetIndex = globalThis.__pyGetIndex, pySetIndex = globalThis.__pySetIndex,
+      pyIndexNorm = globalThis.__pyIndexNorm;
 
 /* ---------------- 手写哈希算法 ---------------- */
 function md5hex(b){
@@ -2775,10 +2889,21 @@ function builtinAttr(obj, name, iv){
       case 'pop': return N(() => { if(!q.a.length) throw new PyErr('IndexError', 'pop from an empty deque'); return q.a.pop(); });
       case 'popleft': return N(() => { if(!q.a.length) throw new PyErr('IndexError', 'pop from an empty deque'); return q.a.shift(); });
       case 'extend': return N((a) => { q.a.push(...collectIter(iv, a[0], 0)); return null; });
+      case 'extendleft': return N((a) => { const xs = collectIter(iv, a[0], 0); for(const x of xs) q.a.unshift(x); return null; });
       case 'clear': return N(() => { q.a.length = 0; return null; });
       case 'rotate': return N((a) => { const n = a[0] ? pyToNum(a[0]) : 1; if(n > 0){ for(let i = 0; i < n; i++) q.a.unshift(q.a.pop()); } else { for(let i = 0; i < -n; i++) q.a.push(q.a.shift()); } return null; });
+      case 'copy': return N(() => { const c = {__deque: true, a: q.a.slice(), maxlen: q.maxlen}; return c; });
+      case 'count': return N((a) => q.a.filter(x => pyEq(x, a[0])).length);
+      case 'index': return N((a, kw) => { const i = q.a.findIndex(x => pyEq(x, a[0])); if(i < 0) throw new PyErr('ValueError', pyRepr(a[0]) + ' is not in deque'); return i; });
+      case 'remove': return N((a) => { const i = q.a.findIndex(x => pyEq(x, a[0])); if(i < 0) throw new PyErr('ValueError', pyRepr(a[0]) + ' is not in deque'); q.a.splice(i, 1); return null; });
+      case 'reverse': return N(() => { q.a.reverse(); return null; });
+      case 'insert': return N((a) => { q.a.splice(Math.trunc(pyToNum(a[0])), 0, a[1]); return null; });
+      case 'maxlen': return q.maxlen === null ? null : q.maxlen;
       case '__len__': return N(() => q.a.length);
       case '__iter__': return N(() => { let i = 0; return {__isiter: true, next(){ if(i >= q.a.length) throw new StopIt(); return q.a[i++]; }}; });
+      case '__getitem__': return N((a) => q.a[pyIndexNorm(pyToNum(a[0]), q.a.length)]);
+      case '__contains__': return N((a) => q.a.some(x => pyEq(x, a[0])));
+      case '__repr__': return N(() => 'deque([' + q.a.map(x => pyRepr(x, 1)).join(', ') + '])');
     }
   }
   if(obj && obj.__pydict && obj.__counter){
@@ -3348,6 +3473,22 @@ globalThis.__pyModules = {
     N('heapify', (a) => { const h = a[0]; for(let i = (h.length >> 1) - 1; i >= 0; i--) siftDown(h, i); return null; });
     N('heappushpop', (a) => { const h = a[0]; if(h.length && heapLt(h[0], a[1])){ const top = h[0]; h[0] = a[1]; siftDown(h, 0); return top; } return a[1]; });
     N('heapreplace', (a) => { const h = a[0]; const top = h[0]; h[0] = a[1]; siftDown(h, 0); return top; });
+    N('nsmallest', (a) => { const n = Math.trunc(pyToNum(a[0])); const items = collectIter(iv, a[1], 0); return items.slice().sort((x, y) => pyTruth(iv.cmpOne('<', x, y, 0)) ? -1 : (pyTruth(iv.cmpOne('<', y, x, 0)) ? 1 : 0)).slice(0, n); });
+    N('nlargest', (a) => { const n = Math.trunc(pyToNum(a[0])); const items = collectIter(iv, a[1], 0); return items.slice().sort((x, y) => pyTruth(iv.cmpOne('<', x, y, 0)) ? -1 : (pyTruth(iv.cmpOne('<', y, x, 0)) ? 1 : 0)).slice(-n).reverse(); });
+    N('merge', (a) => {
+      const rows = a.map(x => collectIter(iv, x, 0));
+      const out = [];
+      while(true){
+        let best = null, bi = -1;
+        for(let i = 0; i < rows.length; i++){
+          if(rows[i].length && (best === null || pyTruth(iv.cmpOne('<', rows[i][0], best, 0)))){ best = rows[i][0]; bi = i; }
+        }
+        if(bi < 0) break;
+        out.push(rows[bi].shift());
+      }
+      let i = 0;
+      return {__isiter: true, next(){ if(i >= out.length) throw new StopIt(); return out[i++]; }};
+    });
     m.ns.set('inf', Infinity);
     return m;
   },
@@ -3359,9 +3500,9 @@ globalThis.__pyModules = {
   },
   timeit(iv){
     const m = new PyModule('timeit');
-    const runFn = (a) => {
-      const stmt = a[0];
-      const number = a.length > 1 && a[1] !== null && a[1] !== undefined ? pyToNum(a[1]) : 1000000;
+    const runFn = (a, kw) => {
+      const stmt = a.length ? a[0] : (kw && kw.stmt !== undefined ? kw.stmt : null);
+      const number = a.length > 1 && a[1] !== null && a[1] !== undefined ? pyToNum(a[1]) : (kw && kw.number !== undefined ? pyToNum(kw.number) : 1000000);
       if(typeof stmt === 'string') return 0.0; // 字符串语句不计时(引擎环境)
       for(let i = 0; i < Math.min(number, 100000); i++){
         callValue(stmt, [], {}, 0);
@@ -3462,6 +3603,16 @@ globalThis.__pyModules = {
     N('isfinite', (a) => isFinite(pyToNum(a[0])));
     N('prod', (a) => collectIter(iv, a[0], 0).reduce((acc, x) => acc * pyToNum(x), 1));
     N('copysign', (a) => { const x = pyToNum(a[0]), y = pyToNum(a[1]); return y < 0 || (y === 0 && 1 / y < 0) ? -Math.abs(x) : Math.abs(x); });
+    N('comb', (a) => { let n = Math.trunc(pyToNum(a[0])), k = Math.trunc(pyToNum(a[1])); if(k < 0 || k > n) return 0; k = Math.min(k, n - k); let r = 1; for(let i = 1; i <= k; i++) r = r * (n - k + i) / i; return Math.round(r); });
+    N('perm', (a) => { const n = Math.trunc(pyToNum(a[0])), k = a.length > 1 ? Math.trunc(pyToNum(a[1])) : n; if(k < 0 || k > n) return 0; let r = 1; for(let i = n - k + 1; i <= n; i++) r *= i; return r; });
+    N('fmod', (a) => Math.fmod ? Math.fmod(pyToNum(a[0]), pyToNum(a[1])) : (pyToNum(a[0]) % pyToNum(a[1])));
+    N('remainder', (a) => { const x = pyToNum(a[0]), y = pyToNum(a[1]); let r = x % y; if(r !== 0 && Math.abs(r) > Math.abs(y) / 2) r -= Math.sign(r) * Math.abs(y); return r; });
+    N('dist', (a) => { const p = collectIter(iv, a[0], 0).map(pyToNum), q = collectIter(iv, a[1], 0).map(pyToNum); return Math.hypot(...p.map((x, i) => x - q[i])); });
+    N('isclose', (a, kw) => { const x = pyToNum(a[0]), y = pyToNum(a[1]); const rel = kw && kw.rel_tol !== undefined ? pyToNum(kw.rel_tol) : (a.length > 2 ? pyToNum(a[2]) : 1e-9); const abs = kw && kw.abs_tol !== undefined ? pyToNum(kw.abs_tol) : (a.length > 3 ? pyToNum(a[3]) : 0.0); return Math.abs(x - y) <= Math.max(rel * Math.max(Math.abs(x), Math.abs(y)), abs); });
+    N('cbrt', (a) => Math.cbrt(pyToNum(a[0])));
+    N('expm1', (a) => Math.expm1(pyToNum(a[0])));
+    N('log1p', (a) => Math.log1p(pyToNum(a[0])));
+    N('nextafter', (a) => { const x = pyToNum(a[0]), y = pyToNum(a[1]); if(x === y) return x; return x < y ? Math.min(x + Number.EPSILON * Math.max(Math.abs(x), 1), y) : Math.max(x - Number.EPSILON * Math.max(Math.abs(x), 1), y); });
     return m;
   },
   random(iv){
@@ -3810,12 +3961,19 @@ globalThis.__pyModules = {
   itertools(iv){
     const m = new PyModule('itertools');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
-    N('chain', (a) => {
+    const chainFn = new PyNative('chain', (a) => {
       const items = [];
       for(const x of a) items.push(...collectIter(iv, x, 0));
       let i = 0;
       return {__isiter: true, next(){ if(i >= items.length) throw new StopIt(); return items[i++]; }};
     });
+    chainFn.attrs = new Map([['from_iterable', new PyNative('from_iterable', (a) => {
+      const items = [];
+      for(const seq of collectIter(iv, a[0], 0)) items.push(...collectIter(iv, seq, 0));
+      let i = 0;
+      return {__isiter: true, next(){ if(i >= items.length) throw new StopIt(); return items[i++]; }};
+    })]]);
+    m.ns.set('chain', chainFn);
     N('count', (a) => {
       let cur = a.length ? pyToNum(a[0]) : 0;
       const st = a.length > 1 ? pyToNum(a[1]) : 1;
@@ -3875,11 +4033,106 @@ globalThis.__pyModules = {
       let i = start;
       return {__isiter: true, next(){ if(i >= Math.min(stop, items.length)) throw new StopIt(); return items[i++]; }};
     });
+    N('accumulate', (a) => {
+      const items = collectIter(iv, a[0], 0);
+      const fn = a.length > 1 ? a[1] : null;
+      const out = [];
+      let acc = items.length ? items[0] : null;
+      if(items.length) out.push(acc);
+      for(let i = 1; i < items.length; i++){
+        acc = fn ? callValue(fn, [acc, items[i]], {}, 0) : (pyToNum(acc) + pyToNum(items[i]));
+        out.push(acc);
+      }
+      let i2 = 0;
+      return {__isiter: true, next(){ if(i2 >= out.length) throw new StopIt(); return out[i2++]; }};
+    });
+    N('groupby', (a) => {
+      const items = collectIter(iv, a[0], 0);
+      const keyfn = a.length > 1 ? a[1] : null;
+      const kf = (x) => keyfn ? callValue(keyfn, [x], {}, 0) : x;
+      const groups = [];
+      for(const x of items){
+        const k = kf(x);
+        if(groups.length && pyEq(groups[groups.length - 1][0], k)) groups[groups.length - 1][1].push(x);
+        else groups.push([k, [x]]);
+      }
+      return groups.map(([k, g]) => new Tup([k, g]));
+    });
+    N('starmap', (a) => {
+      const fn = a[0];
+      const rows = collectIter(iv, a[1], 0);
+      return rows.map(r => callValue(fn, r && r.__tup ? r.a : (Array.isArray(r) ? r : [r]), {}, 0));
+    });
+    N('tee', (a) => {
+      const items = collectIter(iv, a[0], 0);
+      const n = a.length > 1 ? pyToNum(a[1]) : 2;
+      return Array.from({length: n}, () => { let i = 0; return {__isiter: true, next(){ if(i >= items.length) throw new StopIt(); return items[i++]; }}; });
+    });
+    N('cycle', (a) => {
+      const items = collectIter(iv, a[0], 0);
+      let i = 0;
+      return {__isiter: true, next(){ if(!items.length) throw new StopIt(); const v = items[i % items.length]; i++; return v; }};
+    });
+    N('takewhile', (a) => {
+      const items = collectIter(iv, a[1], 0);
+      const out = [];
+      for(const x of items){ if(!pyTruth(callValue(a[0], [x], {}, 0))) break; out.push(x); }
+      let i = 0;
+      return {__isiter: true, next(){ if(i >= out.length) throw new StopIt(); return out[i++]; }};
+    });
+    N('dropwhile', (a) => {
+      const items = collectIter(iv, a[1], 0);
+      let drop = true;
+      const out = [];
+      for(const x of items){ if(drop && pyTruth(callValue(a[0], [x], {}, 0))) continue; drop = false; out.push(x); }
+      let i = 0;
+      return {__isiter: true, next(){ if(i >= out.length) throw new StopIt(); return out[i++]; }};
+    });
+    N('filterfalse', (a) => {
+      const items = collectIter(iv, a[1], 0);
+      const pred = a[0];
+      const out = items.filter(x => pred ? !pyTruth(callValue(pred, [x], {}, 0)) : !pyTruth(x));
+      let i = 0;
+      return {__isiter: true, next(){ if(i >= out.length) throw new StopIt(); return out[i++]; }};
+    });
+    N('compress', (a) => {
+      const data = collectIter(iv, a[0], 0);
+      const sel = collectIter(iv, a[1], 0);
+      const out = [];
+      for(let i = 0; i < Math.min(data.length, sel.length); i++) if(pyTruth(sel[i])) out.push(data[i]);
+      let i = 0;
+      return {__isiter: true, next(){ if(i >= out.length) throw new StopIt(); return out[i++]; }};
+    });
+    N('pairwise', (a) => {
+      const items = collectIter(iv, a[0], 0);
+      const out = [];
+      for(let i = 0; i + 1 < items.length; i++) out.push(new Tup([items[i], items[i + 1]]));
+      return out;
+    });
+    N('combinations_with_replacement', (a) => {
+      const items = collectIter(iv, a[0], 0);
+      const r = a.length > 1 ? pyToNum(a[1]) : 0;
+      const out = [];
+      const comb = (start, cur) => {
+        if(cur.length === r){ out.push(new Tup(cur)); return; }
+        for(let i = start; i < items.length; i++) comb(i, cur.concat([items[i]]));
+      };
+      comb(0, []);
+      return out;
+    });
     return m;
   },
   collections(iv){
     const m = new PyModule('collections');
     const {PyDict: D2} = globalThis.__pyTypes;
+    // collections.abc 子模块: 抽象基类占位 (仅用于类型注解/isinstance)
+    const abc = new PyModule('collections.abc');
+    for(const nm of ['Iterator','Iterable','Hashable','Sized','Callable','Sequence','MutableSequence','Mapping','MutableMapping','Set','MutableSet','Container','Generator','Reversible','Collection','KeysView','ValuesView','ItemsView','ABC']){
+      const ph = new PyNative(nm, (a) => a[0]);
+      ph.__abcname = nm;
+      abc.ns.set(nm, ph);
+    }
+    m.ns.set('abc', abc);
     // Counter: 带 __counter 标记的 dict
     m.ns.set('Counter', new PyNative('Counter', (args, kw) => {
       const d = new D2();
@@ -3928,9 +4181,71 @@ globalThis.__pyModules = {
     }));
     return m;
   },
+  numpy(iv){
+    const m = new PyModule('numpy');
+    const {PyDict: D3} = globalThis.__pyTypes;
+    // np.array: 二维/一维嵌套列表直接返回 (引擎列表运算即矩阵运算)
+    m.ns.set('array', new PyNative('array', (a) => a.length ? a[0] : []));
+    // np.dot: 矩阵乘 / 向量点积
+    m.ns.set('dot', new PyNative('dot', (a) => {
+      const x = a[0], y = a[1];
+      if(!Array.isArray(x) || !Array.isArray(y)) throw new PyErr('TypeError', 'np.dot 需要数组参数');
+      const isVec = (v) => v.length && !Array.isArray(v[0]);
+      if(isVec(x) && isVec(y)){
+        let s2 = 0; for(let i = 0; i < Math.min(x.length, y.length); i++) s2 += pyToNum(x[i]) * pyToNum(y[i]); return s2;
+      }
+      if(!isVec(x) && !isVec(y)){
+        const out = [];
+        for(let i = 0; i < x.length; i++){
+          const row = [];
+          for(let j = 0; j < (y[0] ? y[0].length : 0); j++){
+            let s2 = 0;
+            for(let k = 0; k < x[i].length; k++) s2 += pyToNum(x[i][k]) * pyToNum(y[k][j]);
+            row.push(s2);
+          }
+          out.push(row);
+        }
+        return out;
+      }
+      throw new PyErr('ValueError', 'np.dot: 维度不匹配');
+    }));
+    // np.linalg.matrix_power: 矩阵自乘 n 次
+    const linalg = new PyModule('numpy.linalg');
+    linalg.ns.set('matrix_power', new PyNative('matrix_power', (a) => {
+      let base = a[0]; let n2 = pyToNum(a[1]);
+      const idn = base.map((r, i) => r.map((_, j) => (i === j ? 1 : 0)));
+      let result = idn;
+      while(n2 > 0){ if(n2 & 1) result = m.ns.get('dot').fn([result, base]); base = m.ns.get('dot').fn([base, base]); n2 >>= 1; }
+      return result;
+    }));
+    m.ns.set('linalg', linalg);
+    m.ns.set('ndarray', new PyNative('ndarray', (a) => a.length ? a[0] : []));
+    m.ns.set('eye', new PyNative('eye', (a) => { const n2 = pyToNum(a[0]); return Array.from({length: n2}, (_, i) => Array.from({length: n2}, (_, j) => (i === j ? 1 : 0))); }));
+    m.ns.set('zeros', new PyNative('zeros', (a) => { const sh = a[0]; const mk = (dims) => dims.length === 1 ? Array.from({length: dims[0]}, () => 0) : Array.from({length: dims[0]}, () => mk(dims.slice(1))); return mk(sh); }));
+    m.ns.set('ones', new PyNative('ones', (a) => { const sh = a[0]; const mk = (dims) => dims.length === 1 ? Array.from({length: dims[0]}, () => 1) : Array.from({length: dims[0]}, () => mk(dims.slice(1))); return mk(sh); }));
+    return m;
+  },
   functools(iv){
     const m = new PyModule('functools');
     const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    // cache / lru_cache — 记忆化装饰器 (按实参哈希缓存返回值)
+    const mkMemo = () => {
+      const memo = new Map();
+      return (a) => {
+        const fn = a[0];
+        const key = () => a.map((x) => { const s = pyStr(x); return s; }).join('\u0001');
+        const wrapped = new PyNative(fn && fn.name ? fn.name : 'memo', (aa, kw) => {
+          const k = aa.map((x) => pyStr(x)).join('\u0001') + (kw && Object.keys(kw).length ? '?' + JSON.stringify(kw) : '');
+          if(memo.has(k)) return memo.get(k);
+          const r = callValue(fn, aa, kw || {}, 0);
+          memo.set(k, r);
+          return r;
+        });
+        return wrapped;
+      };
+    };
+    N('cache', mkMemo());
+    N('lru_cache', mkMemo());
     N('reduce', (a) => {
       const fn = a[0], seq = collectIter(iv, a[1], 0);
       let acc = a.length > 2 ? a[2] : null, i = 0;
@@ -3959,6 +4274,44 @@ globalThis.__pyModules = {
       });
     });
     N('cmp_to_key', (a) => a[0]);
+    N('wraps', (a) => {
+      const orig = a[0];
+      return new PyNative('wraps', (b) => {
+        const fn = b[0];
+        if(fn && orig){ try { setAttr(fn, '__name__', orig.name || '', iv); } catch(e){ /* 属性不可写则跳过 */ } }
+        return fn;
+      });
+    });
+    N('cached_property', (a) => {
+      const fn = a[0];
+      const fname = fn && fn.name || 'prop';
+      return new PyNative('cached_property', (aa) => {
+        const inst = aa[0];
+        if(inst && inst.attrs && inst.attrs.has(fname)) return inst.attrs.get(fname);
+        const v = callValue(fn, aa, {}, 0);
+        if(inst && inst.attrs) inst.attrs.set(fname, v);
+        return v;
+      });
+    });
+    N('total_ordering', (a) => a[0]);
+    N('singledispatch', (a) => {
+      const fn = a[0];
+      const reg = new Map();
+      const disp = new PyNative(fn && fn.name || 'dispatch', (aa, kw) => {
+        const x = aa[0];
+        const tn2 = typeName(x);
+        const f = reg.get(tn2) || reg.get('object');
+        if(f) return callValue(f, aa, kw || {}, 0);
+        return callValue(fn, aa, kw || {}, 0);
+      });
+      disp.attrs = new Map();
+      disp.attrs.set('register', new PyNative('register', (b) => {
+        if(b.length === 1 && b[0] && b[0].__pyclass){ reg.set(b[0].name, b[0]); return b[0]; }
+        const cls = b[0];
+        return new PyNative('reg', (c) => { const f2 = c[0]; reg.set(cls && cls.name || 'object', f2); return f2; });
+      }));
+      return disp;
+    });
     return m;
   },
   os(iv){
@@ -4032,6 +4385,425 @@ globalThis.__pyModules = {
     N('pstdev', (a) => { const xs = nums(a); const mu = xs.reduce((x, y) => x + y, 0) / xs.length; return Math.sqrt(xs.reduce((s, x) => s + (x - mu) ** 2, 0) / xs.length); });
     N('variance', (a) => { const xs = nums(a); const mu = xs.reduce((x, y) => x + y, 0) / xs.length; return xs.reduce((s, x) => s + (x - mu) ** 2, 0) / (xs.length - 1); });
     N('pvariance', (a) => { const xs = nums(a); const mu = xs.reduce((x, y) => x + y, 0) / xs.length; return xs.reduce((s, x) => s + (x - mu) ** 2, 0) / xs.length; });
+    N('multimode', (a) => { const xs = nums(a); const cnt = new Map(); for(const x of xs) cnt.set(x, (cnt.get(x) || 0) + 1); const mx = Math.max(...cnt.values()); return [...cnt.entries()].filter(([, c]) => c === mx).map(([k2]) => k2); });
+    N('geometric_mean', (a) => { const xs = nums(a); return Math.exp(xs.reduce((s, x) => s + Math.log(x > 0 ? x : 1), 0) / (xs.length || 1)); });
+    N('harmonic_mean', (a) => { const xs = nums(a); return xs.length ? xs.length / xs.reduce((s, x) => s + (x === 0 ? Infinity : 1 / x), 0) : 0; });
+    N('quantiles', (a) => { const xs = nums(a).sort((x, y) => x - y); const n = a.length > 1 ? Math.trunc(pyToNum(a[1])) : 4; const out = []; for(let i = 1; i < n; i++){ const pos = (xs.length - 1) * i / n; const lo = Math.floor(pos); out.push(xs[lo] + (xs[Math.min(lo + 1, xs.length - 1)] - xs[lo]) * (pos - lo)); } return out; });
+    return m;
+  },
+  bisect(iv){
+    const m = new PyModule('bisect');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const lt = (p, q) => pyTruth(iv.cmpOne('<', p, q, 0));
+    const norm = (a, dflt) => { const lo = a.length > 2 ? Math.trunc(pyToNum(a[2])) : 0; const hi = a.length > 3 && a[3] !== null && a[3] !== undefined ? Math.trunc(pyToNum(a[3])) : a[0].length; return [lo < 0 ? 0 : lo, hi < 0 ? a[0].length + hi : hi]; };
+    const bl = (a) => { const [lo0, hi0] = norm(a); let lo = lo0, hi = hi0; const arr = a[0], x = a[1]; while(lo < hi){ const mid = (lo + hi) >> 1; if(lt(arr[mid], x)) lo = mid + 1; else hi = mid; } return lo; };
+    const br = (a) => { const [lo0, hi0] = norm(a); let lo = lo0, hi = hi0; const arr = a[0], x = a[1]; while(lo < hi){ const mid = (lo + hi) >> 1; if(lt(x, arr[mid])) hi = mid; else lo = mid + 1; } return lo; };
+    N('bisect_left', bl);
+    N('bisect_right', br);
+    N('bisect', br);
+    N('insort_left', (a) => { const i = bl(a); a[0].splice(i, 0, a[1]); return null; });
+    N('insort_right', (a) => { const i = br(a); a[0].splice(i, 0, a[1]); return null; });
+    N('insort', (a) => { const i = br(a); a[0].splice(i, 0, a[1]); return null; });
+    return m;
+  },
+  operator(iv){
+    const m = new PyModule('operator');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const bin = (f) => (a) => f(a[0], a[1]);
+    N('add', bin((x, y) => pyToNum(x) + pyToNum(y)));
+    N('sub', bin((x, y) => pyToNum(x) - pyToNum(y)));
+    N('mul', bin((x, y) => pyToNum(x) * pyToNum(y)));
+    N('truediv', bin((x, y) => pyToNum(x) / pyToNum(y)));
+    N('floordiv', bin((x, y) => Math.floor(pyToNum(x) / pyToNum(y))));
+    N('mod', bin((x, y) => pyToNum(x) % pyToNum(y)));
+    N('pow', bin((x, y) => Math.pow(pyToNum(x), pyToNum(y))));
+    N('matmul', () => { throw new PyErr('TypeError', 'matmul 不支持'); });
+    N('lshift', bin((x, y) => pyToNum(x) << pyToNum(y)));
+    N('rshift', bin((x, y) => pyToNum(x) >> pyToNum(y)));
+    N('and_', bin((x, y) => pyToNum(x) & pyToNum(y)));
+    N('or_', bin((x, y) => pyToNum(x) | pyToNum(y)));
+    N('xor', bin((x, y) => pyToNum(x) ^ pyToNum(y)));
+    N('concat', bin((x, y) => typeof x === 'string' ? x + y : x.concat(y)));
+    N('neg', (a) => -pyToNum(a[0]));
+    N('pos', (a) => +pyToNum(a[0]));
+    N('abs', (a) => Math.abs(pyToNum(a[0])));
+    N('invert', (a) => ~pyToNum(a[0]));
+    N('not_', (a) => !pyTruth(a[0]));
+    N('truth', (a) => pyTruth(a[0]));
+    N('index', (a) => Math.trunc(pyToNum(a[0])));
+    N('index_', (a) => Math.trunc(pyToNum(a[0])));
+    N('lt', bin((x, y) => pyTruth(iv.cmpOne('<', x, y, 0))));
+    N('le', bin((x, y) => pyTruth(iv.cmpOne('<=', x, y, 0))));
+    N('gt', bin((x, y) => pyTruth(iv.cmpOne('>', x, y, 0))));
+    N('ge', bin((x, y) => pyTruth(iv.cmpOne('>=', x, y, 0))));
+    N('eq', bin((x, y) => pyEq(x, y)));
+    N('ne', bin((x, y) => !pyEq(x, y)));
+    N('is_', bin((x, y) => x === y));
+    N('is_not', bin((x, y) => x !== y));
+    N('contains', bin((x, y) => pyTruth(globalThis.__pyContains ? globalThis.__pyContains(x, y, iv) : (typeof x === 'string' ? x.includes(y) : (Array.isArray(x) ? x.some(e => pyEq(e, y)) : false)))));
+    N('countOf', bin((x, y) => typeof x === 'string' ? x.split(y).length - 1 : (Array.isArray(x) ? x.filter(e => pyEq(e, y)).length : 0)));
+    N('indexOf', bin((x, y) => { if(typeof x === 'string') return x.indexOf(y); if(Array.isArray(x)){ const i = x.findIndex(e => pyEq(e, y)); if(i < 0) throw new PyErr('ValueError', 'sequence.index(x): x not in sequence'); return i; } throw new PyErr('ValueError', 'not found'); }));
+    N('length_hint', (a) => { const v = a[0]; if(Array.isArray(v)) return v.length; if(v && v.__pydict) return v.m.size; if(typeof v === 'string') return v.length; if(v && v.__tup) return v.a.length; try { return pyToNum(callValue(getAttr(v, '__len__', iv), [], {}, 0)); } catch(e){ return 0; } });
+    N('getitem', bin((x, y) => pyGetIndex(x, y, 0)));
+    N('setitem', (a) => { pySetIndex(a[0], a[1], a[2], 0); return null; });
+    N('delitem', (a) => { const arr = a[0]; if(Array.isArray(arr)) arr.splice(pyIndexNorm(pyToNum(a[1]), arr.length), 1); return null; });
+    N('itemgetter', (a) => {
+      const keys = a.map(x => x);
+      if(keys.length === 1) return new PyNative('itemgetter', (b) => pyGetIndex(b[0], keys[0], 0));
+      return new PyNative('itemgetter', (b) => new Tup(keys.map(k => pyGetIndex(b[0], k, 0))));
+    });
+    N('attrgetter', (a) => {
+      const paths = a.map(x => pyStr(x).split('.'));
+      if(paths.length === 1) return new PyNative('attrgetter', (b) => { let v = b[0]; for(const p of paths[0]) v = getAttr(v, p, iv); return v; });
+      return new PyNative('attrgetter', (b) => new Tup(paths.map(ps => { let v = b[0]; for(const p of ps) v = getAttr(v, p, iv); return v; })));
+    });
+    N('methodcaller', (a, kw) => {
+      const nm = pyStr(a[0]), pre = a.slice(1);
+      return new PyNative('methodcaller', (b) => callValue(getAttr(b[0], nm, iv), pre.concat(b.slice(1)), kw || {}, 0));
+    });
+    return m;
+  },
+  copy(iv){
+    const m = new PyModule('copy');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const shallow = (v) => {
+      if(Array.isArray(v)) return v.slice();
+      if(v && v.__pydict){ const d = new PyDict(); for(const [h, p] of v.m) d.m.set(h, p); return d; }
+      if(v && v.__pyset){ const s = new PySet(); for(const [h, p] of v.m) s.m.set(h, p); return s; }
+      if(v && v.__tup) return new Tup(v.a.slice());
+      if(v && v.__deque) return {__deque: true, a: v.a.slice(), maxlen: v.maxlen};
+      if(v && v.__pyinst){ const inst = new PyInstance(v.cls); for(const [k2, val] of v.attrs) inst.attrs.set(k2, val); return inst; }
+      return v;
+    };
+    const deep = (v, memo) => {
+      if(v === null || v === undefined || typeof v !== 'object') return v;
+      if(memo.has(v)) return memo.get(v);
+      let out;
+      if(Array.isArray(v)) out = v.map(x => deep(x, memo));
+      else if(v && v.__pydict){ out = new PyDict(); for(const [h, p] of v.m) out.m.set(h === undefined ? h : h, [deep(p[0], memo), deep(p[1], memo)]); }
+      else if(v && v.__pyset){ out = new PySet(); for(const [h, p] of v.m) out.m.set(h, p); }
+      else if(v && v.__tup) out = new Tup(v.a.map(x => deep(x, memo)));
+      else if(v && v.__deque) out = {__deque: true, a: v.a.map(x => deep(x, memo)), maxlen: v.maxlen};
+      else if(v && v.__pyinst){ out = new PyInstance(v.cls); memo.set(v, out); for(const [k2, val] of v.attrs) out.attrs.set(k2, deep(val, memo)); return out; }
+      else out = v;
+      memo.set(v, out);
+      return out;
+    };
+    N('copy', (a) => shallow(a[0]));
+    N('deepcopy', (a) => deep(a[0], new Map()));
+    return m;
+  },
+  enum(iv){
+    const m = new PyModule('enum');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    let autoSeq = 0;
+    N('auto', () => ++autoSeq);
+    const memberCls = (clsName) => {
+      const c = new PyClass('__EnumMember__');
+      c.ns.set('__init__', new PyNative('__init__', (a) => { const inst = a[0]; inst.attrs.set('name', a[1]); inst.attrs.set('value', a[2]); inst.attrs.set('cls', a[3] || null); return null; }));
+      c.ns.set('__repr__', new PyNative('__repr__', (a) => '<' + (a[0].attrs.get('cls') ? a[0].attrs.get('cls').name : clsName) + '.' + a[0].attrs.get('name') + ': ' + pyRepr(a[0].attrs.get('value'), 1) + '>'));
+      c.ns.set('__str__', new PyNative('__str__', (a) => (a[0].attrs.get('cls') ? a[0].attrs.get('cls').name : clsName) + '.' + a[0].attrs.get('name')));
+      c.ns.set('__eq__', new PyNative('__eq__', (a) => a[0] === a[1] || (a[0] && a[1] && a[0].attrs && a[1].attrs && a[0].attrs.get('name') === a[1].attrs.get('name') && a[0].attrs.get('cls') === a[1].attrs.get('cls'))));
+      c.ns.set('__hash__', new PyNative('__hash__', (a) => hashKey(a[0].attrs.get('name'))));
+      return c;
+    };
+    const mkEnum = (clsName, items, values) => {
+      const cls = new PyClass(clsName);
+      const mc = memberCls(clsName);
+      const names = typeof items === 'string' ? items.split(/\s+/).filter(x => x) : items.map((x) => x && x.__tup ? pyStr(x.a[0]) : (Array.isArray(x) ? pyStr(x[0]) : pyStr(x)));
+      const mems = new PyDict();
+      for(let i = 0; i < names.length; i++){
+        const val = values && values[i] !== undefined ? values[i] : (typeof items[i] === 'object' && items[i] && (items[i].__tup || Array.isArray(items[i])) ? (items[i].__tup ? items[i].a[1] : items[i][1]) : i);
+        const inst = new PyInstance(mc);
+        inst.attrs.set('name', names[i]); inst.attrs.set('value', val); inst.attrs.set('cls', cls);
+        cls.ns.set(names[i], inst);
+        mems.m.set(hashKey(names[i]), [names[i], inst]);
+      }
+      cls.ns.set('__members__', mems);
+      cls.ns.set('__enumvalues__', values || null);
+      return cls;
+    };
+    N('Enum', (a) => mkEnum(pyStr(a[0]), a[1] && a[1].__pydict ? [...a[1].m.values()].map(p => p[0]) : a[1], a[1] && a[1].__pydict ? [...a[1].m.values()].map(p => p[1]) : null));
+    N('IntEnum', (a) => mkEnum(pyStr(a[0]), a[1], null));
+    N('Flag', (a) => mkEnum(pyStr(a[0]), a[1], null));
+    N('IntFlag', (a) => mkEnum(pyStr(a[0]), a[1], null));
+    N('unique', (a) => a[0]);
+    m.ns.set('EnumMeta', (() => { const c = new PyClass('EnumMeta'); c.kind = 'dummy'; return c; })());
+    m.ns.set('EnumType', (() => { const c = new PyClass('EnumType'); c.kind = 'dummy'; return c; })());
+    return m;
+  },
+  dataclasses(iv){
+    const m = new PyModule('dataclasses');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('field', (a, kw) => {
+      const spec = {__dcfield: true, default: kw && kw.default !== undefined ? kw.default : (a.length ? a[0] : undefined), default_factory: kw && kw.default_factory ? kw.default_factory : null};
+      return spec;
+    });
+    N('dataclass', (a, kw) => {
+      const cls = a[0];
+      if(cls && cls.__pyclass) cls.__dataclass__ = true;
+      return cls;
+    });
+    N('make_dataclass', (a) => {
+      const clsName = pyStr(a[0]);
+      const specs = collectIter(iv, a[1], 0);
+      const cls = new PyClass(clsName);
+      const fields = specs.map((sp) => {
+        if(typeof sp === 'string') return {name: sp, dflt: undefined};
+        const arr = sp && sp.__tup ? sp.a : (Array.isArray(sp) ? sp : null);
+        if(!arr) throw new PyErr('TypeError', 'make_dataclass: 字段必须是 str 或 (name, type[, default])');
+        return {name: pyStr(arr[0]), dflt: arr.length > 2 ? arr[2] : undefined};
+      });
+      cls.ns.set('__init__', new PyNative('__init__', (args, kw) => {
+        const inst = args[0];
+        for(let i = 0; i < fields.length; i++){
+          const f = fields[i];
+          let v = args.length > i + 1 ? args[i + 1] : (kw && kw[f.name] !== undefined ? kw[f.name] : (f.dflt !== undefined ? f.dflt : null));
+          if(v && v.__dcfield && v.default_factory) v = callValue(v.default_factory, [], {}, 0);
+          else if(v && v.__dcfield) v = v.default !== undefined ? v.default : null;
+          inst.attrs.set(f.name, v);
+        }
+        return null;
+      }));
+      cls.ns.set('__repr__', new PyNative('__repr__', (args) => clsName + '(' + fields.map((f) => f.name + '=' + pyRepr(args[0].attrs.get(f.name), 1)).join(', ') + ')'));
+      cls.ns.set('__eq__', new PyNative('__eq__', (args) => {
+        const o = args[1];
+        if(!(o && o.__pyinst && o.cls === args[0].cls)) return false;
+        return fields.every((f) => pyEq(args[0].attrs.get(f.name), o.attrs.get(f.name)));
+      }));
+      return cls;
+    });
+    N('fields', (a) => { const cls = a[0]; const c = cls && cls.__pyinst ? cls.cls : cls; return []; });
+    N('asdict', (a) => {
+      const inst = a[0];
+      const d = new PyDict();
+      if(inst && inst.attrs) for(const [k2, v] of inst.attrs) d.m.set(hashKey(k2), [k2, v]);
+      return d;
+    });
+    N('astuple', (a) => { const inst = a[0]; return new Tup(inst && inst.attrs ? [...inst.attrs.values()] : []); });
+    N('replace', (a, kw) => {
+      const inst = a[0];
+      const out = new PyInstance(inst.cls);
+      for(const [k2, v] of inst.attrs) out.attrs.set(k2, v);
+      if(kw) for(const k2 of Object.keys(kw)) out.attrs.set(k2, kw[k2]);
+      return out;
+    });
+    N('is_dataclass', (a) => { const x = a[0]; const c = x && x.__pyinst ? x.cls : x; return !!(c && c.__pyclass && c.__dataclass__); });
+    return m;
+  },
+  contextlib(iv){
+    const m = new PyModule('contextlib');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    // suppress: 吞掉指定类型异常的上下文管理器
+    const suppressCls = new PyClass('_suppress');
+    suppressCls.ns.set('__init__', new PyNative('__init__', (a) => { a[0].attrs.set('types', a.slice(1)); return null; }));
+    suppressCls.ns.set('__enter__', new PyNative('__enter__', () => null));
+    suppressCls.ns.set('__exit__', new PyNative('__exit__', (a) => {
+      const self = a[0], et = a[1];
+      if(et === null || et === undefined) return false;
+      const nameOf = (x) => x && x.__pyclass ? x.name : String(x);
+      const etn = nameOf(et);
+      const types = self.attrs.get('types') || [];
+      for(const t of types){
+        const tname = nameOf(t);
+        if(tname === etn) return true;
+        if(globalThis.__pyExcIsSub && et && et.type && globalThis.__pyExcIsSub(et, tname)) return true;
+      }
+      return false;
+    }));
+    m.ns.set('suppress', suppressCls);
+    const closingCls = new PyClass('_closing');
+    closingCls.ns.set('__init__', new PyNative('__init__', (a) => { a[0].attrs.set('thing', a[1]); return null; }));
+    closingCls.ns.set('__enter__', new PyNative('__enter__', (a) => a[0].attrs.get('thing')));
+    closingCls.ns.set('__exit__', new PyNative('__exit__', (a) => { const t = a[0].attrs.get('thing'); if(t && t.attrs) { /* 调用 close 若存在 */ } return false; }));
+    m.ns.set('closing', closingCls);
+    const nullCtx = new PyClass('nullcontext');
+    nullCtx.ns.set('__init__', new PyNative('__init__', (a) => { a[0].attrs.set('val', a.length > 1 ? a[1] : null); return null; }));
+    nullCtx.ns.set('__enter__', new PyNative('__enter__', (a) => a[0].attrs.get('val')));
+    nullCtx.ns.set('__exit__', new PyNative('__exit__', () => false));
+    m.ns.set('nullcontext', nullCtx);
+    m.ns.set('ExitStack', (() => {
+      const c = new PyClass('ExitStack');
+      c.ns.set('__init__', new PyNative('__init__', (a) => { a[0].attrs.set('stack', []); return null; }));
+      c.ns.set('__enter__', new PyNative('__enter__', () => null));
+      c.ns.set('__exit__', new PyNative('__exit__', () => false));
+      c.ns.set('callback', new PyNative('callback', (a) => { a[0].attrs.get('stack').push(a[1]); return null; }));
+      c.ns.set('close', new PyNative('close', () => null));
+      return c;
+    })());
+    return m;
+  },
+  types(iv){
+    const m = new PyModule('types');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const nsCls = new PyClass('SimpleNamespace');
+    nsCls.ns.set('__init__', new PyNative('__init__', (a, kw) => { const inst = a[0]; if(kw) for(const k2 of Object.keys(kw)) inst.attrs.set(k2, kw[k2]); return null; }));
+    nsCls.ns.set('__eq__', new PyNative('__eq__', (a) => {
+      const o = a[1];
+      if(!(o && o.__pyinst && o.cls === a[0].cls)) return false;
+      if(a[0].attrs.size !== o.attrs.size) return false;
+      for(const [k2, v] of a[0].attrs) if(!o.attrs.has(k2) || !pyEq(o.attrs.get(k2), v)) return false;
+      return true;
+    }));
+    nsCls.ns.set('__repr__', new PyNative('__repr__', (a) => 'namespace(' + [...a[0].attrs.entries()].map(([k2, v]) => k2 + '=' + pyRepr(v, 1)).join(', ') + ')'));
+    m.ns.set('SimpleNamespace', nsCls);
+    m.ns.set('ModuleType', (() => { const c = new PyClass('ModuleType'); c.kind = 'dummy'; return c; })());
+    m.ns.set('TracebackType', (() => { const c = new PyClass('TracebackType'); c.kind = 'dummy'; return c; })());
+    m.ns.set('FrameType', (() => { const c = new PyClass('FrameType'); c.kind = 'dummy'; return c; })());
+    N('MethodType', (a) => new PyBound(a[1], a[0] instanceof PyFunc ? a[0] : (a[0] && a[0].fn ? a[0] : a[0])));
+    return m;
+  },
+  io(iv){
+    const m = new PyModule('io');
+    const mkStr = (name, isBytes) => {
+      const c = new PyClass(name);
+      c.ns.set('__init__', new PyNative('__init__', (a) => {
+        const s = a.length > 1 && a[1] !== null && a[1] !== undefined ? (typeof a[1] === 'string' ? a[1] : pyStr(a[1])) : '';
+        a[0].attrs.set('buf', isBytes ? [...s].map(x => x.charCodeAt(0)) : s);
+        a[0].attrs.set('pos', 0);
+        return null;
+      }));
+      c.ns.set('write', new PyNative('write', (a) => {
+        const s = typeof a[1] === 'string' ? a[1] : pyStr(a[1]);
+        if(isBytes){ const buf = a[0].attrs.get('buf'); for(const ch of s) buf.push(ch.charCodeAt(0)); }
+        else a[0].attrs.set('buf', a[0].attrs.get('buf') + s);
+        return s.length;
+      }));
+      c.ns.set('read', new PyNative('read', (a) => {
+        const buf = a[0].attrs.get('buf'); const pos = a[0].attrs.get('pos');
+        if(isBytes){ const rest = buf.slice(pos); const n = a.length > 1 ? Math.trunc(pyToNum(a[1])) : rest.length; a[0].attrs.set('pos', pos + n); return {__pybytes: true, b: rest.slice(0, n)}; }
+        const n = a.length > 1 && a[1] !== null ? Math.trunc(pyToNum(a[1])) : buf.length - pos;
+        a[0].attrs.set('pos', pos + n);
+        return buf.substr(pos, n);
+      }));
+      c.ns.set('readline', new PyNative('readline', (a) => {
+        const buf = a[0].attrs.get('buf'); const pos = a[0].attrs.get('pos');
+        if(isBytes) throw new PyErr('TypeError', 'BytesIO.readline 暂不支持');
+        const nl = buf.indexOf('\n', pos);
+        const end = nl < 0 ? buf.length : nl + 1;
+        a[0].attrs.set('pos', end);
+        return buf.slice(pos, end);
+      }));
+      c.ns.set('readlines', new PyNative('readlines', (a) => {
+        const buf = a[0].attrs.get('buf'); const pos = a[0].attrs.get('pos');
+        const rest = buf.slice(pos);
+        a[0].attrs.set('pos', buf.length);
+        return rest.split('\n').map((l, i, arr) => i < arr.length - 1 ? l + '\n' : l).filter((l, i, arr) => i < arr.length - 1 || l !== '');
+      }));
+      c.ns.set('writelines', new PyNative('writelines', (a) => {
+        const buf = a[0].attrs.get('buf');
+        for(const l of collectIter(iv, a[1], 0)){ if(isBytes) for(const ch of pyStr(l)) buf.push(ch.charCodeAt(0)); else buf += pyStr(l); }
+        return null;
+      }));
+      c.ns.set('getvalue', new PyNative('getvalue', (a) => isBytes ? {__pybytes: true, b: a[0].attrs.get('buf').slice()} : a[0].attrs.get('buf')));
+      c.ns.set('seek', new PyNative('seek', (a) => { a[0].attrs.set('pos', Math.max(0, Math.trunc(pyToNum(a[1])))); return a[0].attrs.get('pos'); }));
+      c.ns.set('tell', new PyNative('tell', (a) => a[0].attrs.get('pos')));
+      c.ns.set('flush', new PyNative('flush', () => null));
+      c.ns.set('close', new PyNative('close', () => null));
+      c.ns.set('__iter__', new PyNative('__iter__', (a) => {
+        const lines = (a[0].attrs.get('buf') || '').split('\n').map((l, i, arr) => i < arr.length - 1 ? l + '\n' : l).filter((l, i, arr) => i < arr.length - 1 || l !== '');
+        let i = 0;
+        return {__isiter: true, next(){ if(i >= lines.length) throw new StopIt(); return lines[i++]; }};
+      }));
+      return c;
+    };
+    m.ns.set('StringIO', mkStr('StringIO', false));
+    m.ns.set('BytesIO', mkStr('BytesIO', true));
+    m.ns.set('DEFAULT_BUFFER_SIZE', 8192);
+    return m;
+  },
+  warnings(iv){
+    const m = new PyModule('warnings');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    const filters = [];
+    N('warn', (a) => {
+      const msg = a.length && a[0] && a[0].__pyinst ? pyStr(a[0]) : pyStr(a[0]);
+      const cat = a.length > 1 ? a[1] : null;
+      iv.errOut('Warning: ' + msg + '\n');
+      return null;
+    });
+    N('simplefilter', (a) => { filters.push(a); return null; });
+    N('filterwarnings', (a) => { filters.push(a); return null; });
+    N('resetwarnings', () => { filters.length = 0; return null; });
+    N('catch_warnings', () => ({__raisesctx: true, etype: null, __enter__() { return this; }, __exit__() { return false; }}));
+    N('formatwarning', (a) => pyStr(a[0]) + '\n');
+    return m;
+  },
+  traceback(iv){
+    const m = new PyModule('traceback');
+    const N = (n, f) => m.ns.set(n, new PyNative(n, f));
+    N('print_exc', () => { iv.errOut('Traceback (most recent call last):\n  (自研引擎简化栈信息)\n'); return null; });
+    N('format_exc', () => 'Traceback (most recent call last):\n  (自研引擎简化栈信息)\n');
+    N('print_exception', () => null);
+    N('format_exception', () => []);
+    N('format_stack', () => []);
+    N('extract_stack', () => []);
+    return m;
+  },
+  queue(iv){
+    const m = new PyModule('queue');
+    const mkQ = (name, mode) => {
+      // mode: 'fifo' | 'lifo' | 'prio'
+      const c = new PyClass(name);
+      c.ns.set('__init__', new PyNative('__init__', (a) => {
+        const inst = a[0];
+        inst.attrs.set('items', []);
+        inst.attrs.set('maxsize', a.length > 1 ? Math.trunc(pyToNum(a[1])) : 0);
+        inst.attrs.set('unfinished', 0);
+        inst.attrs.set('mode', mode);
+        return null;
+      }));
+      const insert = (items, v, mode2) => {
+        if(mode2 === 'lifo'){ items.unshift(v); return; }
+        if(mode2 === 'prio'){
+          let i = 0;
+          while(i < items.length && pyTruth(iv.cmpOne('<=', items[i], v, 0))) i++;
+          items.splice(i, 0, v);
+          return;
+        }
+        items.push(v);
+      };
+      c.ns.set('put', new PyNative('put', (a) => {
+        const inst = a[0];
+        const maxsize = pyToNum(inst.attrs.get('maxsize'));
+        const items = inst.attrs.get('items');
+        if(maxsize > 0 && items.length >= maxsize) throw new PyErr('Full', 'queue is full');
+        insert(items, a[1], mode);
+        inst.attrs.set('unfinished', pyToNum(inst.attrs.get('unfinished')) + 1);
+        return null;
+      }));
+      c.ns.set('put_nowait', new PyNative('put_nowait', (a) => { a[0].cls && null; return callValue(lookupClass(a[0].cls, 'put'), [a[0], a[1]], {}, 0); }));
+      c.ns.set('get', new PyNative('get', (a) => {
+        const inst = a[0];
+        const items = inst.attrs.get('items');
+        if(!items.length) throw new PyErr('Empty', 'queue is empty');
+        inst.attrs.set('unfinished', Math.max(0, pyToNum(inst.attrs.get('unfinished')) - 1));
+        return mode === 'lifo' ? items.shift() : items.shift();
+      }));
+      c.ns.set('get_nowait', new PyNative('get_nowait', (a) => callValue(lookupClass(a[0].cls, 'get'), [a[0]], {}, 0)));
+      c.ns.set('qsize', new PyNative('qsize', (a) => a[0].attrs.get('items').length));
+      c.ns.set('empty', new PyNative('empty', (a) => !a[0].attrs.get('items').length));
+      c.ns.set('full', new PyNative('full', (a) => { const ms = pyToNum(a[0].attrs.get('maxsize')); return ms > 0 && a[0].attrs.get('items').length >= ms; }));
+      c.ns.set('task_done', new PyNative('task_done', () => null));
+      c.ns.set('join', new PyNative('join', () => null));
+      return c;
+    };
+    m.ns.set('Queue', mkQ('Queue', 'fifo'));
+    m.ns.set('LifoQueue', mkQ('LifoQueue', 'lifo'));
+    m.ns.set('PriorityQueue', mkQ('PriorityQueue', 'prio'));
+    m.ns.set('Empty', (() => { const c = new PyClass('Empty'); c.kind = 'dummy'; return c; })());
+    m.ns.set('Full', (() => { const c = new PyClass('Full'); c.kind = 'dummy'; return c; })());
+    return m;
+  },
+  abc(iv){
+    const m = new PyModule('abc');
+    m.ns.set('ABC', (() => { const c = new PyClass('ABC'); c.kind = 'dummy'; return c; })());
+    m.ns.set('ABCMeta', (() => { const c = new PyClass('ABCMeta'); c.kind = 'dummy'; return c; })());
+    m.ns.set('abstractmethod', new PyNative('abstractmethod', (a) => a[0]));
+    m.ns.set('abstractproperty', new PyNative('abstractproperty', (a) => a[0]));
+    m.ns.set('abstractclassmethod', new PyNative('abstractclassmethod', (a) => a[0]));
+    m.ns.set('abstractstaticmethod', new PyNative('abstractstaticmethod', (a) => a[0]));
+    m.ns.set('update_abstractmethods', new PyNative('update_abstractmethods', (a) => a[0]));
     return m;
   },
 };
@@ -4065,6 +4837,7 @@ class GLexErr { constructor(msg, line){ this.__glexerr = true; this.msg = msg; t
 class GPanic { constructor(v, msg){ this.__gpanic = true; this.v = v; this.msg = msg; } }
 function gerr(msg, line){ throw new GLexErr(msg, line || 0); }
 
+const GO_TYPE_NAMES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','error','any']);
 const GKW = new Set(['break','case','chan','const','continue','default','defer','else','fallthrough',
   'for','func','go','goto','if','import','interface','map','package','range','return','select',
   'struct','switch','type','var']);
@@ -4187,6 +4960,7 @@ function parseGo(src){
   const toks = lexGo(src);
   let p = 0;
   let valueCtx = 0; // >0 表示处于"值位置"(赋值右值/实参/return 等), { 才可能是复合字面量
+  let complitOff = 0; // >0 表示 if/for/switch 头部 — Go 规定此处复合字面量必须加括号, { 是语句块
   const peek = () => toks[p];
   const at = (t) => toks[p].t === t;
   const atv = (t, v) => toks[p].t === t && toks[p].v === v;
@@ -4262,10 +5036,10 @@ function parseGo(src){
       const v = parseType();
       return {t: 'map', k, v};
     }
+    if(at('<-') && toks[p+1] && toks[p+1].t === 'chan'){ next(); } // <-chan int
     if(at('chan')){
       next();
-      let dir = 'both';
-      if(at('<-') && true){ /* <-chan 只读: chan<- 是只写 — 简化不做方向 */ }
+      if(at('<-')) next(); // chan<- int
       return {t: 'chan', el: parseType()};
     }
     if(at('func')){
@@ -4283,9 +5057,14 @@ function parseGo(src){
     if(at('struct')) return parseStructType();
     if(at('interface')) return parseInterfaceType();
     if(at('...')){ next(); return {t: 'variadic', el: parseType()}; }
-    // 命名类型(含限定名 pkg.T)
+    // 命名类型(含限定名 pkg.T) + 泛型实参 Box[T]
     let name = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); name += '.' + next().v; }
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return {t: 'named', name};
   }
 
@@ -4316,6 +5095,12 @@ function parseGo(src){
   function parseTypeName(){
     let s = expect('NAME').v;
     while(at('.') && toks[p+1].t === 'NAME'){ next(); s += '.' + next().v; }
+    // 泛型类型实参: Box[T] / Map[K, V] — 类型位置上类型名后跟 [ 必为泛型实参
+    while(at('[') && !at(']')){
+      next();
+      let d = 1;
+      while(d > 0 && !at('EOF')){ if(at('[')) d++; else if(at(']')) d--; next(); }
+    }
     return s;
   }
   function parseInterfaceType(){
@@ -4345,7 +5130,7 @@ function parseGo(src){
     while(!at(')')){
       // 可能: name type / type / name ...T
       if(at('...')){ next(); const el = parseType(); params.push({name: prevNames && prevNames.length ? prevNames[prevNames.length-1] : null, type: {t:'variadic', el}, variadic: true}); prevNames = null; }
-      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...') && toks[p+1].t !== '.' && toks[p+1].t !== '(' && toks[p+1].t !== '['){
+      else if(at('NAME') && (isTypeStart(toks[p+1]) || toks[p+1].t === 'NAME' || toks[p+1].t === ',' || toks[p+1].t === ')' || toks[p+1].t === '...' || toks[p+1].t === '<-') && toks[p+1].t !== '.' && toks[p+1].t !== '('){
         const names = [next().v];
         while(at(',') && toks[p+1].t === 'NAME' && (isTypeStart(toks[p+2]) || toks[p+2].t === 'NAME')){ next(); names.push(next().v); }
         if(at(',') || at(')')){ // 仅名字(无类型) — 参数列表
@@ -4376,18 +5161,9 @@ function parseGo(src){
   function parseResults(){
     if(at('(')){ const rs = parseParams(); return rs; }
     if(isTypeStart(peek()) || at('NAME')){
-      // 单个无名结果 或 命名结果列表
-      const save = p;
-      try {
-        const ty = parseType();
-        if(at(',') || at('NAME')){
-          // 命名结果
-          p = save;
-          const rs = parseParams();
-          return rs;
-        }
-        return [{name: null, type: ty}];
-      } catch(e){ if(!e || !e.__glexerr) throw e; p = save; throw e; }
+      // 单个无名结果 — Go 语法规定无括号结果只能是单个类型
+      const ty = parseType();
+      return [{name: null, type: ty}];
     }
     return [];
   }
@@ -4578,9 +5354,11 @@ function parseGo(src){
 
   function parseIf(){
     next();
+    complitOff++;
     let init = null;
     const condOrInit = parseExprOrVarDecl();
-    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); return finishIf(init, _cond); }
+    if(at(';')){ next(); init = condOrInit; var _cond = parseExpr(); complitOff--; return finishIf(init, _cond); }
+    complitOff--;
     return finishIf(null, condOrInit);
     function finishIf(init, cond){
       const then = parseBlock();
@@ -4614,13 +5392,22 @@ function parseGo(src){
 
   function parseFor(){
     next();
-    if(at('{')) return {t: 'for', init: null, cond: null, post: null, body: parseBlock()};
+    complitOff++;
+    if(at('{')){ complitOff--; return {t: 'for', init: null, cond: null, post: null, body: parseBlock()}; }
     if(at(';')){
       next();
       const cond0 = at(';') ? null : parseExpr();
       expect(';');
       const post0 = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init: null, cond: cond0, post: post0, body: parseBlock()};
+    }
+    if(at('range')){
+      // 裸 range: for range ch { }
+      next();
+      const iter = parseExpr();
+      complitOff--;
+      return {t: 'range', key: null, val: null, iter, body: parseBlock(), decl: false};
     }
     const save = p;
     // range 探测: for k, v := range x / for v = range ch
@@ -4637,6 +5424,7 @@ function parseGo(src){
           const decl = at(':=');
           next(); next();
           const iter = parseExpr();
+          complitOff--;
           return {t: 'range', key, val, iter, body: parseBlock(), decl};
         }
         p = save;
@@ -4649,14 +5437,17 @@ function parseGo(src){
       const cond = at(';') ? null : parseExpr();
       expect(';');
       const post = at('{') ? null : parseStmt();
+      complitOff--;
       return {t: 'for', init, cond, post, body: parseBlock()};
     }
-    // for cond {}
-    return {t: 'for', init: null, cond: init, post: null, body: parseBlock()};
+    // for cond {} — 条件是语句包装 {t:'expr'}, 求值时需解包
+    complitOff--;
+    return {t: 'for', init: null, cond: init && init.t === 'expr' ? init.e : init, post: null, body: parseBlock()};
   }
 
   function parseSwitch(){
     next();
+    complitOff++;
     let init = null;
     let tag = null;
     let isTypeSwitch = false;
@@ -4688,6 +5479,7 @@ function parseGo(src){
         } else tag = first;
       }
     }
+    complitOff--;
     expect('{');
     const cases = [];
     while(!at('}')){
@@ -4813,7 +5605,7 @@ function parseGo(src){
     let e = parseAtom();
     while(true){
       if(at('(')) e = parseCall(e);
-      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && /^[A-Z]/.test(toks[p+1].v || '') && toks[p+2].t === ']'){
+      else if(at('[') && (e.t === 'ident' || e.t === 'sel') && toks[p+1].t === 'NAME' && (/^[A-Z]/.test(toks[p+1].v || '') || GO_TYPE_NAMES.has(toks[p+1].v)) && toks[p+2].t === ']'){
         // 泛型实例化类型实参: NewStack[int](...) / NewStack[int]{...} — 跳过
         next(); next(); next();
         continue;
@@ -4831,7 +5623,7 @@ function parseGo(src){
           e = {t: 'sel', x: e, name};
         }
       }
-      else if(at('{') && valueCtx > 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
+      else if(at('{') && valueCtx > 0 && complitOff === 0 && (e.t === 'ident' || e.t === 'sel')) e = parseComposite(e);
       else break;
     }
     return e;
@@ -5048,6 +5840,9 @@ class GoInterp {
     this.funcs = new Map();
     this.defers = [];
     this.goroutines = new Set();
+    this.vclock = 0;            // 虚拟时钟(纳秒) — time.Sleep/After/Ticker 的确定性时间源
+    this.vtimers = [];          // {at, res, ch} 定时器队列
+    this._ticks = 0;            // 语句执行计数 — 调度泵的进展探测
     this.modules = new Map();
     this._currentPanic = null;
     this.depth = 0;
@@ -5099,40 +5894,59 @@ class GoInterp {
       if(!main) return {ok: false, code: 1, error: '# command-line-arguments\n./main.go: undefined: main\n'};
       // 看门狗: 主协程独自阻塞在 channel 上 → deadlock
       const mainTask = this.callFunc(main, []);
+      const pumpV = () => {
+        // 虚拟时钟泵: 推进到最早到期并触发 (tick 计数停滞时)
+        if(!this.vtimers.length) return false;
+        this.vtimers.sort((x, y) => x.at - y.at);
+        const now = this.vtimers[0].at;
+        this.vclock = Math.max(this.vclock, now);
+        const due = this.vtimers.filter(t => t.at <= now);
+        this.vtimers = this.vtimers.filter(t => t.at > now);
+        for(const t of due){
+          if(t.ch && t.ch.__chan){ try { this.chanSendDirect(t.ch, t.at); } catch(e2){} }
+          if(t.tick) t.tick();
+          if(t.res) t.res();
+        }
+        return true;
+      };
       const watchdog = new Promise((res) => {
+        let lastT = -1;
+        let stalled = 0;
         const check = setInterval(() => {
+          if(this._ticks !== lastT){ lastT = this._ticks; stalled = 0; return; }
+          if(pumpV()){ lastT = -1; stalled = 0; return; }
+          stalled++;
+          // 虚拟定时器挂起即不算死锁: pumpV 已推进, 若仍有定时器等待则继续等
+          if(this.vtimers.length) return;
           if(this.goroutines.size === 0 && this._mainPending){
             clearInterval(check);
             res('deadlock');
+          } else if(stalled > 300){
+            // 15s 无任何进展(无定时器可推进) → 真·死锁
+            clearInterval(check);
+            res('deadlock');
           }
-        }, 1500);
+        }, 50);
         setTimeout(() => clearInterval(check), 60000);
       });
       this._mainPending = true;
       const raced = await Promise.race([mainTask, watchdog]);
       this._mainPending = false;
       if(raced === 'deadlock'){
+        this.__done = true;
+        this.vtimers = [];
         this.errOut('fatal error: all goroutines are asleep - deadlock!\n');
         return {ok: false, code: 2, deadlock: true};
       }
-      let spins = 0;
-      while(this.goroutines.size && spins < 3000){
-        await new Promise((res) => setTimeout(res, 8));
-        spins++;
-        let allBlocked = true;
-        for(const g of this.goroutines){ if(!g.__blocked){ allBlocked = false; break; } }
-        if(allBlocked && this.goroutines.size > 0){
-          await new Promise((res) => setTimeout(res, 30));
-          allBlocked = true;
-          for(const g of this.goroutines){ if(!g.__blocked){ allBlocked = false; break; } }
-          if(allBlocked){
-            this.errOut('fatal error: all goroutines are asleep - deadlock!\n');
-            return {ok: false, code: 2, deadlock: true};
-          }
-        }
-      }
+      // Go 语义: main 返回即程序退出 — 残余 goroutine 一并终止(泄漏不判死锁)
+      this.__done = true;
+      this.vtimers = [];
+      this.goroutines.clear();
       return {ok: true, code: 0};
     } catch(e){
+      this.__done = true;
+      this.vtimers = [];
+      this.goroutines.clear();
       return this.formatErr(e);
     }
   }
@@ -5225,6 +6039,7 @@ class GoInterp {
 
   /* ---------- 语句 ---------- */
   async exec(st, env){
+    this._ticks = (this._ticks || 0) + 1;
     switch(st.t){
       case 'empty': return;
       case 'block': { const be = new GEnv(env); for(const s of st.body) await this.exec(s, be); return; }
@@ -5245,16 +6060,30 @@ class GoInterp {
           this.bindNames(st.lhs, [r.v, !r.closed], env);
           return;
         }
+        // v, ok := m[k] — map 双值读
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = await this.eval(st.rhs[0].x, env);
+          if(mobj && mobj.__gmap){
+            const mkey = await this.eval(st.rhs[0].i, env);
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            this.bindNames(st.lhs, [mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), mhas], env);
+            return;
+          }
+        }
         if(st.rhs.length === 1 && st.lhs.length > 1){
           const v = await this.eval(st.rhs[0], env);
           const parts = v && v.__gtuple ? v.a : [v];
           this.bindNames(st.lhs, parts, env);
           return;
         }
+        // Go 语义: 先全部求值 RHS (支持 a, b := b, a)
+        const svVals = [];
+        for(let i = 0; i < st.rhs.length; i++) svVals.push(await this.eval(st.rhs[i], env));
         for(let i = 0; i < st.lhs.length; i++){
           const nm = this.lhsName(st.lhs[i]);
           if(nm === '_') continue;
-          env.declare(nm || ('tmp' + i), await this.eval(st.rhs[i], env));
+          env.declare(nm || ('tmp' + i), svVals[i]);
         }
         return;
       }
@@ -5266,14 +6095,31 @@ class GoInterp {
           await this.assignTo(st.lhs[1], !r.closed, env);
           return;
         }
+        // v, ok = m[k] — map 双值读
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = await this.eval(st.rhs[0].x, env);
+          if(mobj && mobj.__gmap){
+            const mkey = await this.eval(st.rhs[0].i, env);
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            await this.assignTo(st.lhs[0], mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), env);
+            await this.assignTo(st.lhs[1], mhas, env);
+            return;
+          }
+        }
         if(st.rhs.length === 1 && st.lhs.length > 1){
           const v = await this.eval(st.rhs[0], env);
           const parts = v && v.__gtuple ? v.a : [v];
           for(let i = 0; i < st.lhs.length; i++) await this.assignTo(st.lhs[i], parts[i] !== undefined ? parts[i] : null, env);
           return;
         }
+        // Go 语义: 多重赋值先全部求值 RHS 再逐个赋值 (支持 a, b = b, a 交换)
+        const rhVals = st.rhs.map((r) => (st.op === '=' ? null : r));
+        if(st.op === '='){
+          for(let i = 0; i < st.rhs.length; i++) rhVals[i] = await this.eval(st.rhs[i], env);
+        }
         for(let i = 0; i < st.lhs.length; i++){
-          if(st.op === '='){ await this.assignTo(st.lhs[i], await this.eval(st.rhs[i], env), env); }
+          if(st.op === '='){ await this.assignTo(st.lhs[i], rhVals[i], env); }
           else {
             const op = st.op.slice(0, -1);
             const cur = await this.eval(st.lhs[i], env);
@@ -5504,14 +6350,19 @@ class GoInterp {
 
   async execSelect(st, env){
     const ready = [];
-    for(const cs of st.cases){
+    const chCache = new Map(); // case 下标 → {ch, v} — 通道只求值一次(避免 time.After() 双重求值注册到新通道)
+    for(let ci = 0; ci < st.cases.length; ci++){
+      const cs = st.cases[ci];
       if(cs.comm === null){ ready.push({cs, kind: 'default'}); continue; }
       const comm = cs.comm;
       const ch = await this.eval(comm.ch, env);
       if(!(ch && ch.__chan)) continue;
       if(comm.kind === 'send'){
-        if(!ch.closed && (ch.buf.length < ch.cap || ch.recvQ.length)) ready.push({cs, kind: 'send', ch, v: await this.eval(comm.v, env)});
+        const v = await this.eval(comm.v, env);
+        chCache.set(ci, {ch, v});
+        if(!ch.closed && (ch.buf.length < ch.cap || ch.recvQ.length)) ready.push({cs, kind: 'send', ch, v});
       } else {
+        chCache.set(ci, {ch});
         if(ch.buf.length || ch.sendQ.length || ch.closed) ready.push({cs, kind: 'recv', ch});
       }
     }
@@ -5524,19 +6375,25 @@ class GoInterp {
       if(cs.comm === null){ await this.execCaseBody(cs.body, env); return; }
     }
     const registrations = [];
-    const winner = new Promise((res) => { this._selectWinner = res; });
+    // 显式捕获 resolver: entry 闭包在 executor 作用域之外, 引用 res 会落到未定义变量(TypeError 被泵吞掉 → winner 永不 resolve)
+    let resolveWinner = null;
+    const winner = new Promise((res) => { resolveWinner = res; });
     let done = false;
-    for(const cs of st.cases){
+    for(let ci = 0; ci < st.cases.length; ci++){
+      const cs = st.cases[ci];
       const comm = cs.comm;
-      const ch = await this.eval(comm.ch, env);
+      if(comm === null) continue;
+      const cached = chCache.get(ci);
+      if(!cached) continue;
+      const ch = cached.ch;
       if(comm.kind === 'send'){
-        const v = await this.eval(comm.v, env);
+        const v = cached.v;
         const entry = {v, res: () => {
           if(done) return;
           done = true;
           registrations.forEach(({cancel}) => cancel());
           this.chanSendDirect(ch, v);
-          res({cs, kind: 'send'});
+          resolveWinner({cs, kind: 'send'});
         }};
         ch.sendQ.push(entry);
         registrations.push({cancel: () => { const i = ch.sendQ.indexOf(entry); if(i >= 0) ch.sendQ.splice(i, 1); }});
@@ -5545,7 +6402,7 @@ class GoInterp {
           if(done) return;
           done = true;
           registrations.forEach(({cancel}) => cancel());
-          res({cs, kind: 'recv', r});
+          resolveWinner({cs, kind: 'recv', r});
         }};
         ch.recvQ.push(entry);
         registrations.push({cancel: () => { const i = ch.recvQ.indexOf(entry); if(i >= 0) ch.recvQ.splice(i, 1); }});
@@ -5812,7 +6669,7 @@ class GoInterp {
       case 'int': case 'float': return e.v;
       case 'str': return e.v;
       case 'char': return typeof e.v === 'string' ? e.v.charCodeAt(0) : e.v;
-      case 'ident': { const c = env.cell(e.name); return c ? c.v : (this.modules.get(e.name) || null); }
+      case 'ident': { if(e.name === 'nil') return null; if(e.name === 'true') return true; if(e.name === 'false') return false; const c = env.cell(e.name); return c ? c.v : (this.modules.get(e.name) || null); }
       case 'sel': {
         const raw = this.evalSync(e.x, env);
         const obj = raw && raw.__ptr ? raw.cell.v : raw;
@@ -5822,6 +6679,7 @@ class GoInterp {
           if(ms && ms.has(e.name)) return {...ms.get(e.name), recvVal: obj};
         }
         if(obj && obj.__gomod) return obj.ns.get(e.name) || null;
+        if(obj && typeof obj === 'object' && typeof obj[e.name] !== 'function' && e.name in obj) return obj[e.name];
         return null;
       }
       case 'bin': {
@@ -5863,11 +6721,22 @@ class GoInterp {
           }
           return m;
         }
-        if(ty.t === 'named'){
+        if(ty.t === 'named' || ty.t === 'sel'){
           const def = this.types.get(ty.name);
           if(def && def.t === 'struct'){
             const s = new GStruct(ty.name);
-            for(const it of e.items) if(it.key !== undefined) s.f.set(it.key, new Cell(this.evalSync(it.v, env)));
+            // 先按声明播种全部字段(位置式字面量/零值访问)
+            const ordered = [];
+            for(const fd of def.fields || []){
+              if(fd.embed){ continue; }
+              const nm = (fd.names && fd.names[0]) || fd.name;
+              if(nm){ s.f.set(nm, new Cell(null)); ordered.push(nm); }
+            }
+            let pos = 0;
+            for(const it of e.items){
+              if(it.key !== undefined) s.f.set(it.key, new Cell(this.evalSync(it.v, env)));
+              else { const nm = ordered[pos++]; if(nm) s.f.set(nm, new Cell(this.evalSync(it.v, env))); }
+            }
             return s;
           }
         }
@@ -5907,8 +6776,13 @@ GoInterp.prototype.eval = async function(e, env){
     case 'str': return e.v;
     case 'char': return e.v.charCodeAt ? e.v.charCodeAt(0) : e.v;
     case 'ident': {
+      // 预声明常量优先: nil/true/false(Go 中不可遮蔽)
+      if(e.name === 'nil') return null;
+      if(e.name === 'true') return true;
+      if(e.name === 'false') return false;
       const c = env.cell(e.name);
       if(c) return c.v;
+      if(e.name === 'iota') return this.iotaVal || 0;
       if(this.modules.has(e.name)) return this.modules.get(e.name);
       { const e2 = new Error('undefined: ' + e.name); e2.__gnameerr = true; throw e2; }
     }
@@ -6003,6 +6877,7 @@ GoInterp.prototype.eval = async function(e, env){
         if(!obj.ns.has(e.name)) throw new GNameError(obj.name + '.' + e.name);
         return obj.ns.get(e.name);
       }
+      if(obj && typeof obj === 'object' && typeof obj[e.name] !== 'function' && e.name in obj) return obj[e.name];
       if(obj && obj.__gerr){
         if(e.name === 'Error') return new GNative('Error', () => obj.msg);
         return null;
@@ -6033,7 +6908,9 @@ GoInterp.prototype.eval = async function(e, env){
       if(obj && obj.__gmap){
         const h = hashGKey(idx);
         if(obj.m.has(h)) return obj.m.get(h)[1];
-        return this.zeroValue(this.inferMapValueType ? this.inferMapValueType(obj) : null) || 0;
+        // 缺键返回零值: 值类型为指针时是 nil
+        if(obj.valType) return this.zeroValue(obj.valType);
+        return null;
       }
       if(obj && obj.__ptr) return this.eval({t: 'index', x: {t: 'un', op: '*', e: e.x}, i: e.i}, env);
       throw new GPanic(null, '该类型不支持下标');
@@ -6073,19 +6950,24 @@ GoInterp.prototype.eval = async function(e, env){
       }
       if(ty.t === 'map'){
         const m = new GMap();
+        m.valType = ty.v;
         for(const item of e.items){
           const k = item.keyExpr ? await this.eval(item.keyExpr, env) : item.key;
           m.m.set(hashGKey(k), [k, await this.eval(item.v, env)]);
         }
         return m;
       }
-      const tname = ty.t === 'named' ? ty.name : (ty.t === 'ident' ? ty.name : null);
+      const tname = ty.t === 'named' ? ty.name : (ty.t === 'ident' ? ty.name : (ty.t === 'sel' ? ty.name : null));
       if(tname){
         const def = this.types.get(tname);
         if(def && def.t === 'struct'){
           const s = this.newStruct(def);
+          // 位置式复合字面量: 按声明顺序映射到字段
+          const ordered = (def.fields || []).filter(fd => !fd.embed).map(fd => (fd.names && fd.names[0]) || fd.name).filter(Boolean);
+          let posIdx = 0;
           for(const item of e.items){
             if(item.key !== undefined) s.f.set(item.key, new Cell(await this.eval(item.v, env)));
+            else { const nm = ordered[posIdx++]; if(nm) s.f.set(nm, new Cell(await this.eval(item.v, env))); }
           }
           return s;
         }
@@ -6108,8 +6990,14 @@ GoInterp.prototype.eval = async function(e, env){
   throw new GLexErr('未知表达式: ' + e.t, 0);
 };
 
+const GO_BUILTIN_TYPES = new Set(['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128']);
 GoInterp.prototype.evalCall = async function(e, env){
-  const f = await this.eval(e.f, env);
+  let f;
+  if(e.f && e.f.t === 'ident' && GO_BUILTIN_TYPES.has(e.f.name) && !env.cell(e.f.name)){
+    f = {t: 'named', name: e.f.name}; // 类型转换 uint(2)
+  } else {
+    f = await this.eval(e.f, env);
+  }
   const args = [];
   for(const a of e.args) args.push(await this.eval(a, env));
   return this.callValue(f, args, e.spread);
@@ -6126,6 +7014,7 @@ GoInterp.prototype.evalCallExpr = async function(call, env, preArgs, preFn, isGo
 };
 
 GoInterp.prototype.callValue = async function(f, args, spread){
+  if(globalThis.__goDbg && f && f.name === 'Push') globalThis.__goDbg('PUSH arg0 node=' + (args[0] && args[0].f && args[0].f.has && args[0].f.has('node') ? args[0].f.get('node').v : '?') + ' dist=' + (args[0] && args[0].f && args[0].f.has && args[0].f.has('dist') ? args[0].f.get('dist').v : '?'));
   if(f && f.__gfunc){
     if(spread && args.length === 1 && Array.isArray(args[0])) args = args[0].slice();
     return this.callFunc(f, args);
@@ -6142,6 +7031,9 @@ GoInterp.prototype.callValue = async function(f, args, spread){
     return this.convert(ty, v);
   }
   if(f && f.t === 'named') return this.convert(f, args[0]);
+  if(f && f.t === 'ident' && ['int','int8','int16','int32','int64','uint','uint8','uint16','uint32','uint64','byte','rune','float32','float64','string','bool','uintptr','complex64','complex128'].includes(f.name)){
+    return this.convert({t: 'named', name: f.name}, args[0]);
+  }
   if(typeof f === 'number' || typeof f === 'string') throw new GPanic(null, '该值不可调用');
   throw new GPanic(null, '调用了一个不可调用的值');
 };
@@ -6299,7 +7191,12 @@ GoInterp.prototype.spawnGoroutine = function(callExpr, env){
 /* ---------------- 标准库注册 ---------------- */
 GoInterp.prototype.installStd = function(){
   const iv = this;
-  const reg = (name, factory) => this.modules.set(name, factory());
+  const reg = (name, factory) => {
+    const mod = factory();
+    this.modules.set(name, mod);
+    const short = name.split('/').pop();
+    if(short && short !== name && !this.modules.has(short)) this.modules.set(short, mod);
+  };
   const mkMod = (name) => {
     const m = new GModule(name);
     const N = (n, fn) => m.ns.set(n, new GNative(n, fn));
@@ -6433,36 +7330,146 @@ GoInterp.prototype.installStd = function(){
     return m;
   });
 
-  // ---- time ----
+  // ---- time (虚拟时钟版: 确定性 + 零真实等待) ----
   reg('time', () => {
     const {m, N} = mkMod('time');
     m.ns.set('Second', 1000000000);
     m.ns.set('Millisecond', 1000000);
     m.ns.set('Minute', 60000000000);
     m.ns.set('Hour', 3600000000000);
-    N('Now', () => ({__gtime: true, ns: Date.now() * 1000000, Unix(){ return Math.floor(Date.now() / 1000); }, UnixMilli(){ return Date.now(); }}));
-    N('Since', () => 0);
-    N('Sleep', (a) => new Promise((res) => {
-      const ns = iv.toNum(a[0]);
-      const ms = ns >= 1000000 ? ns / 1000000 : ns / 1000000;
-      setTimeout(res, Math.min(ms, 5000));
-    }));
+    N('Now', () => ({__gtime: true, ns: iv.vclock || Date.now() * 1000000, Unix(){ return Math.floor((iv.vclock || Date.now() * 1000000) / 1e9); }, UnixMilli(){ return Math.floor((iv.vclock || Date.now() * 1000000) / 1e6); }}));
+    N('Since', (a) => (iv.vclock || 0));
+    N('Until', (a) => 0);
+    const vSleep = (d) => new Promise((res) => {
+      let done = false;
+      const fire = () => { if(!done){ done = true; res(); } };
+      const at = (iv.vclock || 0) + Math.max(0, d);
+      iv.vtimers.push({at, res: fire});
+      // 真实定时器兜底: 主协程阻塞期间虚拟泵不可达时仍能唤醒
+      const ms2 = Math.min(Math.max(0, d) / 1000000, 5000);
+      setTimeout(() => { if(!iv.__done) fire(); }, ms2);
+    });
+    N('Sleep', (a) => vSleep(iv.toNum(a[0])));
+    N('After', (a) => {
+      const ch = new GChan(1);
+      const d = iv.toNum(a[0]);
+      let sent = false;
+      const fire = () => { if(!sent){ sent = true; try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} } };
+      iv.vtimers.push({at: (iv.vclock || 0) + Math.max(0, d), ch, res: fire});
+      setTimeout(() => { if(!iv.__done) fire(); }, Math.min(Math.max(0, d) / 1000000, 5000));
+      return ch;
+    });
+    N('Tick', (a) => {
+      const ch = new GChan(1);
+      const d = Math.max(1, iv.toNum(a[0]));
+      let stopped = false;
+      const arm = () => { if(!stopped) iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm}); };
+      const realTick = () => { if(!stopped && !iv.__done){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realTick, Math.min(d / 1000000, 5000)); } };
+      arm(); setTimeout(realTick, Math.min(d / 1000000, 5000));
+      return ch;
+    });
+    N('NewTimer', (a) => {
+      const ch = new GChan(1);
+      const t = {C: ch, __at: (iv.vclock || 0) + Math.max(0, iv.toNum(a[0])), __armed: true,
+        Stop(){ this.__armed = false; iv.vtimers = iv.vtimers.filter(x => x.ch !== ch); return false; },
+        Reset(d2){ this.Stop(); this.__at = (iv.vclock || 0) + Math.max(0, iv.toNum(d2)); this.__armed = true; iv.vtimers.push({at: this.__at, ch}); return true; }};
+      let fired2 = false;
+      const fire2 = () => { if(!fired2){ fired2 = true; try { iv.chanSendDirect(ch, t.__at); } catch(e2){} } };
+      iv.vtimers.push({at: t.__at, ch, res: fire2});
+      setTimeout(() => { if(!iv.__done) fire2(); }, Math.min(Math.max(0, iv.toNum(a[0])) / 1000000, 5000));
+      return t;
+    });
+    N('NewTicker', (a) => {
+      const ch = new GChan(1);
+      const d = Math.max(1, iv.toNum(a[0]));
+      const tk = {C: ch, Stop(){ stopped2 = true; iv.vtimers = iv.vtimers.filter(x => x.ch !== ch); }, Reset(d2){ /* 简化 */ }};
+      let stopped2 = false;
+      const realArm = () => { if(!stopped2 && !iv.__done){ try { iv.chanSendDirect(ch, (iv.vclock || 0) + d); } catch(e2){} setTimeout(realArm, Math.min(d / 1000000, 5000)); } };
+      const arm = () => { if(!stopped2) iv.vtimers.push({at: (iv.vclock || 0) + d, ch, tick: arm}); };
+      arm(); setTimeout(realArm, Math.min(d / 1000000, 5000));
+      return tk;
+    });
     N('Duration', () => 0);
+    N('ParseDuration', () => 0);
     return m;
   });
 
-  // ---- sync ----
+  // ---- sync (真阻塞互斥 + Once) ----
   reg('sync', () => {
     const {m, N} = mkMod('sync');
     N('WaitGroup', () => ({__waitgroup: true, count: 0, waiters: [],
       Add(n){ this.count += iv.toNum(n); if(this.count <= 0){ this.count = 0; while(this.waiters.length) this.waiters.shift()(); } },
       Done(){ this.Add(-1); },
+      Go(fn){ this.Add(1); const self = this; const task = iv.spawnGoroutinePre(fn, []); if(task && task.then) task.then(() => self.Add(-1)); return null; },
       Wait(){ if(this.count <= 0) return Promise.resolve(); return new Promise((res) => this.waiters.push(res)); },
     }));
-    N('Mutex', () => ({__mutex: true,
-      Lock(){ return Promise.resolve(); },
-      Unlock(){ return null; },
+    N('Mutex', () => ({__mutex: true, held: false, q: [],
+      Lock(){ if(!this.held){ this.held = true; return Promise.resolve(); } const self = this; return new Promise((res) => self.q.push(res)); },
+      Unlock(){ const w = this.q.shift(); if(w){ w(); } else { this.held = false; } return null; },
+      TryLock(){ if(this.held) return false; this.held = true; return true; },
     }));
+    N('RWMutex', () => ({__mutex: true, held: false, q: [], rc: 0, wq: [],
+      Lock(){ const f = this.Lock; return f.call(this); },
+      Unlock(){ const w = this.q.shift(); if(w){ w(); } else { this.held = false; } return null; },
+      RLock(){ if(!this.held){ this.rc++; return Promise.resolve(); } const self = this; return new Promise((res) => self.q.push(res)); },
+      RUnlock(){ this.rc--; if(this.rc <= 0){ const w = this.q.shift(); if(w) w(); } return null; },
+    }));
+    N('Once', () => ({__once: true, done: false,
+      Do(fn){ if(this.done) return null; this.done = true; const r = fn && fn.call ? fn.call({}) : iv.callFunc(fn, []); return r && r.then ? r : null; },
+    }));
+    N('NewCond', () => ({__cond: true, waiters: [],
+      Wait(){ return new Promise((res) => this.waiters.push(res)); },
+      Signal(){ const w = this.waiters.shift(); if(w) w(); return null; },
+      Broadcast(){ while(this.waiters.length) this.waiters.shift()(); return null; },
+    }));
+    return m;
+  });
+
+  // ---- sync/atomic ----
+  reg('sync/atomic', () => {
+    const {m, N} = mkMod('sync/atomic');
+    const rd = (p) => {
+      if(p && p.__ptr) return iv.toNum(ptrGet(p));
+      if(p && p.__ref) return iv.toNum(p.get());
+      return iv.toNum(p && typeof p === 'object' && 'v' in p ? p.v : p);
+    };
+    const wr = (p, val) => {
+      if(p && p.__ptr) ptrSet(p, val);
+      else if(p && p.__ref) p.set(val);
+      else if(p && typeof p === 'object' && 'v' in p) p.v = val;
+      return val;
+    };
+    const mkAdd = (w) => N(w, (a) => { const nv = rd(a[0]) + iv.toNum(a[1]); wr(a[0], nv); return nv; });
+    mkAdd('AddInt64'); mkAdd('AddUint64'); mkAdd('AddInt32'); mkAdd('AddUint32');
+    const mkLoad = (w) => N(w, (a) => rd(a[0]));
+    mkLoad('LoadInt64'); mkLoad('LoadUint64'); mkLoad('LoadInt32'); mkLoad('LoadUint32'); mkLoad('LoadPointer');
+    const mkStore = (w) => N(w, (a) => { wr(a[0], iv.toNum(a[1])); return null; });
+    mkStore('StoreInt64'); mkStore('StoreUint64'); mkStore('StoreInt32'); mkStore('StoreUint32'); mkStore('StorePointer');
+    N('CompareAndSwapInt64', (a) => { if(rd(a[0]) === iv.toNum(a[1])){ wr(a[0], iv.toNum(a[2])); return true; } return false; });
+    N('CompareAndSwapUint64', (a) => { if(rd(a[0]) === iv.toNum(a[1])){ wr(a[0], iv.toNum(a[2])); return true; } return false; });
+    N('CompareAndSwapInt32', (a) => { if(rd(a[0]) === iv.toNum(a[1])){ wr(a[0], iv.toNum(a[2])); return true; } return false; });
+    N('CompareAndSwapUint32', (a) => { if(rd(a[0]) === iv.toNum(a[1])){ wr(a[0], iv.toNum(a[2])); return true; } return false; });
+    N('SwapUint64', (a) => { const old = rd(a[0]); wr(a[0], iv.toNum(a[1])); return old; });
+    N('SwapInt64', (a) => { const old = rd(a[0]); wr(a[0], iv.toNum(a[1])); return old; });
+    return m;
+  });
+
+  // ---- math/rand (确定性 LCG) ----
+  reg('math/rand', () => {
+    const {m, N} = mkMod('math/rand');
+    let st = 0x2f6e2b1 >>> 0;
+    const nxt = () => { st = (Math.imul(st, 1103515245) + 12345) >>> 0; return st; };
+    N('Seed', (a) => { st = (iv.toNum(a[0]) >>> 0) || 1; return null; });
+    N('Int', () => nxt() >>> 1);
+    N('Int63', () => nxt());
+    N('Intn', (a) => { const n = iv.toNum(a[0]); if(n <= 0) throw new GPanic(null, 'invalid argument to Intn'); return nxt() % n; });
+    N('Int63n', (a) => { const n = iv.toNum(a[0]); if(n <= 0) throw new GPanic(null, 'invalid argument to Int63n'); return nxt() % n; });
+    N('Int31', () => nxt() >>> 1);
+    N('Float64', () => nxt() / 4294967296);
+    N('Float32', () => nxt() / 4294967296);
+    N('Perm', (a) => { const n = iv.toNum(a[0]); const p = Array.from({length: n}, (_, i) => i); for(let i = n - 1; i > 0; i--){ const j = nxt() % (i + 1); [p[i], p[j]] = [p[j], p[i]]; } return p; });
+    N('Shuffle', (a) => { const arr = a[0]; const sw = a[1]; for(let i = arr.length - 1; i > 0; i--){ const j = nxt() % (i + 1); if(sw && sw.call) iv.callFunc(sw, [i, j]); } return null; });
+    N('New', () => ({__rngobj: true, Intn(n2){ const n = iv.toNum(n2); return nxt() % n; }, Float64(){ return nxt() / 4294967296; }, Seed(s2){ st = (iv.toNum(s2) >>> 0) || 1; }}));
     return m;
   });
 
@@ -6548,7 +7555,7 @@ GoInterp.prototype.installBuiltins = function(){
       arr.__cap = capv;
       return arr;
     }
-    if(t.t === 'map') return new GMap();
+    if(t.t === 'map'){ const m = new GMap(); m.valType = t.v; return m; }
     throw new GPanic(null, 'make 不支持该类型');
   });
   B('new', (a) => new GPtr(new Cell(iv.zeroValue(a[0] && a[0].ty ? a[0].ty : null))));
@@ -6714,7 +7721,7 @@ function lexCpp(src){
 }
 
 /* 类型名(用于声明识别) */
-const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int']);
+const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int','list','array','domain_error','invalid_argument','length_error','out_of_range','logic_error','runtime_error','range_error','overflow_error','underflow_error','ofstream','ifstream','fstream','mt19937','default_random_engine','random_device','minstd_rand']);
 
 function parseCpp(src, knownClasses){
   const toks = lexCpp(src);
@@ -6742,18 +7749,32 @@ function parseCpp(src, knownClasses){
     if(at('unsigned') || at('signed') || at('long') || at('short')){ next(); while(at('int') || at('long') || at('unsigned') || at('short')) next(); return {t: 'type', name: 'int', const_: isConst, ref: false, ptr: false}; }
     let base;
     const t0 = peek();
-    if(t0.t === 'NAME' && (BUILTIN_TYPES.has(t0.v) || classSet.has(t0.v)) || isTypeName(t0)){
+    if(t0.t === 'NAME' && toks[p+1] && toks[p+1].t === '::'){
+      // 命名空间限定类型: graph::Graph — 消费前缀, 取末端类型名
+      const save5 = p;
+      let qual = t0.v; next();
+      while(at('::') && toks[p+1] && toks[p+1].t === 'NAME'){ next(); qual += '::' + next().v; }
+      const lastSeg = qual.split('::').pop();
+      if(BUILTIN_TYPES.has(qual) || classSet.has(qual) || (lastSeg && classSet.has(lastSeg))){
+        base = qual;
+      } else { p = save5; }
+    }
+    if(base === undefined && t0.t === 'NAME' && (BUILTIN_TYPES.has(t0.v) || classSet.has(t0.v)) || isTypeName(t0)){
       next();
       base = t0.v;
     } else if(t0.t === 'auto'){
       next();
       base = 'auto';
-    } else if(t0.t === 'string' || t0.t === 'vector' || t0.t === 'map' || t0.t === 'set' || t0.t === 'pair' || t0.t === 'stack' || t0.t === 'queue' || t0.t === 'priority_queue' || t0.t === 'deque'){
+    } else if(t0.t === 'string' || t0.t === 'vector' || t0.t === 'map' || t0.t === 'set' || t0.t === 'pair' || t0.t === 'stack' || t0.t === 'queue' || t0.t === 'priority_queue' || t0.t === 'deque' || t0.t === 'list' || t0.t === 'array'){
       next();
       base = t0.t;
     } else if(t0.t === 'int' || t0.t === 'double' || t0.t === 'float' || t0.t === 'bool' || t0.t === 'char' || t0.t === 'void'){
       next();
       base = t0.t;
+    } else if(t0.t === 'NAME' && toks[p+1] && toks[p+1].t === '<'){
+      // 模板 id 作类型 (greater<T> / less<T> 等比较器)
+      next();
+      base = t0.v;
     } else cerr2('语法错误: 期望类型, 遇到 ' + tokDesc(t0), t0.line);
     // 模板实参 vector<int> / map<string,int>
     const targs = [];
@@ -6764,11 +7785,16 @@ function parseCpp(src, knownClasses){
       while(true){
         if(at('<')){ depth++; next(); targs.push('<'); continue; }
         if(at('>')){ depth--; targsDepth = depth; if(depth === 0){ next(); break; } next(); targs.push('>'); continue; }
-        if(at('>>')){ toks[p] = {t: '>', line: peek().line}; continue; } // '>>' 分裂: 每层消一个 '>'
+        if(at('>>')){ // '>>' 分裂: 拆成两个完整 '>' 令牌 (各层各消一个, 不丢闭合)
+          toks[p] = {t: '>', line: peek().line};
+          toks.splice(p + 1, 0, {t: '>', line: peek().line});
+          continue;
+        }
         if(at(',')){ next(); targs.push(','); continue; }
         // 实参: 类型或字面量
-        if(isTypeName(peek()) || at('int') || at('double') || at('string')){ const ty = parseType(); targs.push({t: 'targ', type: ty}); }
-        else targs.push(parseExpr());
+        // NAME 后跟 '<' 视为模板 id (greater<pair<int,int>> 等比较器)
+        if(isTypeName(peek()) || at('int') || at('double') || at('string') || (peek().t === 'NAME' && toks[p+1] && toks[p+1].t === '<')){ const ty = parseType(); targs.push({t: 'targ', type: ty}); }
+        else targs.push(parseUnary()); // 非类型实参: 一元/字面量即可, 严禁把闭合 '>' 当比较运算符
         // 内层类型可能已消耗 >> — 外层若见非模板标记则结束
         if(!at('<') && !at('>') && !at('>>') && !at(',')) break;
         continue;
@@ -6886,6 +7912,28 @@ function parseCpp(src, knownClasses){
   }
   function parsePostfix(){
     let e = parsePrimary();
+    // 表达式位置的模板构造: std::vector<int>() — 剥前缀后是 vector < 类型表 > ( )
+    if(e.t === 'ident' && !e.name.includes('::') && at('<')){
+      const saveT = p;
+      try {
+        next();
+        let d2 = 1, typeish = true;
+        while(d2 > 0 && !at('EOF')){
+          if(at('<')){ d2++; next(); continue; }
+          if(at('>')){ d2--; next(); continue; }
+          if(at('>>')){ d2 -= 2; next(); continue; }
+          const tk = peek();
+          if(!(tk.t === 'NAME' || tk.t === ',' || isTypeName(tk) || BUILTIN_TYPES.has(tk.t))){ typeish = false; break; }
+          next();
+        }
+        if(typeish && d2 === 0 && at('(') ){
+          // 确认是临时对象构造: 模板实参表后跟调用括号
+          e = {t: 'ident', name: e.name + '::ctor'};
+        } else {
+          p = saveT;
+        }
+      } catch(e2){ if(!e2 || !e2.__clexerr) throw e2; p = saveT; }
+    }
     while(true){
       if(at('(')){ e = parseCall(e); continue; }
       if(at('[')){ next(); const i = parseExpr(); expect(']'); e = {t: 'index', x: e, i}; continue; }
@@ -7081,6 +8129,13 @@ function parseCpp(src, knownClasses){
     const t = peek();
     if(t.t === 'const' || t.t === 'static' || t.t === 'constexpr' || t.t === 'inline') return true;
     if(t.t === 'NAME' && (BUILTIN_TYPES.has(t.v) || classSet.has(t.v))) return true;
+    if(t.t === 'NAME' && toks[p+1] && toks[p+1].t === '::'){
+      // 命名空间限定: graph::Graph<int> g — 链末端是类型名才算声明
+      let i = p;
+      while(toks[i] && toks[i].t === 'NAME' && toks[i+1] && toks[i+1].t === '::') i += 2;
+      const last = toks[i];
+      if(last && last.t === 'NAME' && (BUILTIN_TYPES.has(last.v) || classSet.has(last.v))) return true;
+    }
     if(BUILTIN_TYPES.has(t.t)){
       // 类型关键字后须跟 变量名/</*/&/:: 才是声明; 否则可能是同名变量的表达式 (queue.t[...])
       const n1 = toks[p+1];
@@ -7273,7 +8328,37 @@ function parseCpp(src, knownClasses){
         next();
         let nsName = at('NAME') ? next().v : '';
         while(at('::')){ next(); nsName += '::' + expect('NAME').v; }
-        const body = parseBlock();
+        // 体内容是"声明序列": 函数/变量/嵌套 namespace — 复用函数探测, 避免把 T f(...) 当构造初始化
+        expect('{');
+        const body = [];
+        while(!at('}') && !at('EOF')){
+          const save2 = p;
+          let handled = false;
+          if(isTypeName(peek()) || at('const') || at('constexpr') || at('static') || at('inline')){
+            try {
+              const probe2 = parseType();
+              if((at('NAME') || (peek().v && CKW.has(peek().t)))){
+                const nname2 = next().v;
+                if(at('(')){
+                  p = save2;
+                  body.push(parseFunc());
+                  handled = true;
+                } else if(at(';') || at('=') || at(',') || at('[')){
+                  p = save2;
+                  const gv2 = parseDeclStmt();
+                  body.push(gv2);
+                  handled = true;
+                } else { p = save2; }
+              } else { p = save2; }
+            } catch(e2){ if(!e2 || !e2.__clexerr) throw e2; p = save2; }
+          }
+          if(!handled){
+            const st2 = parseStmt();
+            if(Array.isArray(st2)) body.push(...st2); else body.push(st2);
+          }
+          while(at(';')) next();
+        }
+        expect('}');
         return {t: 'namespace', name: nsName, body};
       }
       case 'template': return parseTemplate();
@@ -7283,6 +8368,13 @@ function parseCpp(src, knownClasses){
     if(looksLikeDecl()) return parseDeclStmt();
     // 表达式语句
     const e = parseExpr();
+    if(at(',')){
+      // 逗号运算符: s = 4, t = 3 — 顺序求值取最后一个
+      const exprs = [e];
+      while(at(',')){ next(); exprs.push(parseExpr()); }
+      expect(';');
+      return {t: 'commaexpr', exprs};
+    }
     expect(';');
     return {t: 'expr', e};
   }
@@ -7298,7 +8390,8 @@ function parseCpp(src, knownClasses){
       let name = null;
       if(at('NAME') || at('this')){ if(at('this')){ next(); } name = expect('NAME').v; }
       if(at('[')){ next(); if(!at(']')) parseExpr(); expect(']'); ty = {t: 'type', name: 'vector', ref: true}; }
-      params.push({name, type: ty});
+      if(at('=')){ next(); const dv = parseExpr(); params.push({name, type: ty, dflt: dv}); }
+      else params.push({name, type: ty});
       if(at(',')){ next(); continue; }
       break;
     }
@@ -7382,6 +8475,7 @@ function parseCpp(src, knownClasses){
       }
       let body = null;
       if(at('{')) body = parseBlock();
+      else if(at('=')){ next(); if(at('default') || at('delete') || at('0')) next(); expect(';'); }
       else expect(';');
       return {kind: 'ctor', params, body, inits};
     }
@@ -7445,6 +8539,11 @@ function parseCpp(src, knownClasses){
     const tparams = [];
     while(!at('>')){
       if(at('typename') || at('class')){ next(); if(at('NAME')){ const tp = next().v; tparams.push(tp); classSet.add(tp); } }
+      else if(at('size_t') || at('int') || at('long') || at('unsigned') || at('short') || (peek().t === 'NAME' && BUILTIN_TYPES.has(peek().v))){
+        // 非类型模板参数: size_t N / int N — 按类型参数对待 (仅消耗, 不参与实参匹配)
+        next();
+        if(at('NAME')){ const tp = next().v; tparams.push(tp); classSet.add(tp); }
+      }
       if(at(',')){ next(); continue; }
       break;
     }
@@ -7663,7 +8762,8 @@ class CppInterp {
       catch(e){
         if(e && e.__throw){
           const vd = typeof e.v === 'string' ? ' (' + e.v + ')' : '';
-          this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + vd + '\n');
+          const dbg = ' v=' + (e.v === null ? 'null' : e.v === undefined ? 'undef' : (e.v.message ? String(e.v.message).slice(0, 60) : this.cppTypeName(e.v))) + (e.__nativename ? ' [native:' + e.__nativename + ']' : '') + (e.stack ? ' [JS@' + e.stack.split('\n').slice(1, 6).map(x => x.trim().replace(/^at /, '').slice(0, 55)).join(' <- ') + ']' : '');
+          this.errOut('terminate called after throwing an instance of ' + this.excDesc(e.v) + vd + dbg + '\n');
           return {ok: false, code: 134};
         }
         throw e;
@@ -7742,7 +8842,7 @@ class CppInterp {
     if(n === 'bool') return false;
     if(n === 'char') return '\0';
     if(n === 'string') return '';
-    if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(n)) return this.makeContainer(n);
+    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array'].includes(n)) return this.makeContainer(n);
     if(ty.ptr || ty.ref) return null;
     const c = this.findClass(n);
     if(c) return this.newInstance(n, []);
@@ -7757,6 +8857,8 @@ class CppInterp {
     if(name === 'queue') return {__queue: true, a: []};
     if(name === 'priority_queue') return {__pq: true, a: []};
     if(name === 'deque') return [];
+    if(name === 'list'){ const a = []; a.__islist = true; return a; }
+    if(name === 'array') return [];
     return null;
   }
   newInstance(clsName, args, argExprs, env){
@@ -7899,15 +9001,19 @@ class CppInterp {
             const n2 = sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : arr2.length;
             while(arr2.length < n2) arr2.push(this.defaultOf(st.type));
             v = arr2;
+            // 标量 C 数组标记 __carray: 区别于 vector 指针的 p[0] 语义
+            if(st.type && ['int','long','short','double','float','bool','char','size_t','int64_t','uint64_t','int32_t','uint32_t'].includes(st.type.name)) v.__carray = true;
           } else if(sp.init){
             if(sp.init.t === 'ctorinit') v = await this.evalCtorInit(sp.init.args, st.type, env);
-            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string'].includes(st.type.name) ? await this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
+            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array'].includes(st.type.name) ? await this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
             else v = await this.eval(sp.init, env);
           } else if(sp.isArray){
             v = new Array(sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
             v.__carray = true;
           } else if(st.type && !st.type.ptr && !st.type.ref && this.findClass(st.type.name)){
-            v = await this.construct(st.type.name, []);
+            v = await this.construct(st.type.name, [], st.type);
+          } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(st.type.name)){
+            v = this.constructContainer(st.type.name, [], st.type);
           } else v = this.defaultOf(st.type);
           const c = env.declare(sp.name, v);
           if(v && v.__cppobj && !st.isStatic) env.trackDtor(v);
@@ -7915,6 +9021,7 @@ class CppInterp {
         return;
       }
       case 'expr': await this.eval(st.e, env); return;
+      case 'commaexpr': { let last2 = null; for(const ce of st.exprs) last2 = await this.eval(ce, env); return; }
       case 'if': {
         if(this.truthy(await this.eval(st.cond, env))) await this.exec(st.then, env);
         else if(st.els) await this.exec(st.els, env);
@@ -8061,9 +9168,33 @@ class CppInterp {
     return await this.construct(type ? type.name : null, vals, type);
   }
   async evalBraceContainer(type, items, env){
-    if(type.name === 'vector' || type.name === 'deque'){
+    if(type.name === 'vector' || type.name === 'deque' || type.name === 'array' || type.name === 'list'){
       const arr = [];
-      for(const it of items) arr.push(await this.eval(it, env));
+      // 行上下文: 元素类型是 pair 时保持 pair 语义, 否则 {1,2} 是子容器
+      const targs = type.args ? type.args.filter(x => x && x.t === 'targ') : [];
+      const firstTargName = targs.length && targs[0].type ? targs[0].type.name : null;
+      const rowMode = firstTargName !== 'pair';
+      const evalRow = async (node) => {
+        if(node.t === 'bracelit'){
+          const row = [];
+          for(const sub of node.items) row.push(await evalRow(sub));
+          return row;
+        }
+        return await this.eval(node, env);
+      };
+      // 聚合层展开: g{{{1,2},{3,4}}} 的 decl 花括号内只有单个"聚合 bracelit" → 展平一层
+      let effItems = items;
+      if(rowMode && items.length === 1 && items[0].t === 'bracelit' && items[0].items.length && items[0].items.every(x => x.t === 'bracelit')) effItems = items[0].items;
+      for(const it of effItems){
+        if(rowMode && it.t === 'bracelit' && it.items.some(x => x.t === 'bracelit')) arr.push(await evalRow(it));
+        else {
+          const v = await this.eval(it, env);
+          // 单层 bracelit 行: {1,2} 按上下文区分子容器/pair
+          if(rowMode && it.t === 'bracelit' && v && v.__pair) arr.push([v.first, v.second]);
+          else arr.push(v);
+        }
+      }
+      if(type.name === 'list') arr.__islist = true;
       return arr;
     }
     if(type.name === 'map'){
@@ -8083,7 +9214,7 @@ class CppInterp {
     return null;
   }
   async construct(clsName, args, ty){
-    if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(clsName)) return this.constructContainer(clsName, args, ty);
+    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(clsName)) return this.constructContainer(clsName, args, ty);
     if(clsName === 'string') return args.length ? this.toStr(args[0]) : '';
     const info = this.findClass(clsName);
     if(info) return this.initInstance(clsName, args);
@@ -8096,6 +9227,21 @@ class CppInterp {
     if(!ctor && info.ctors.length) ctor = info.ctors[0];
     if(ctor) await this.runCtor(obj, ctor, args, this.globals);
     return obj;
+  }
+  deepCopyValue(v){
+    if(Array.isArray(v)) return v.map((x) => this.deepCopyValue(x));
+    if(v && v.__pair) return new CppPair(this.deepCopyValue(v.first), this.deepCopyValue(v.second));
+    if(v && v.__cppmap){
+      const m = new CppMap();
+      for(const [h, kv] of v.m) m.m.set(h, [kv[0], this.deepCopyValue(kv[1])]);
+      return m;
+    }
+    if(v && v.__cppset){
+      const st2 = new CppSet();
+      for(const h of v.s) st2.s.add(h);
+      return st2;
+    }
+    return v;
   }
   constructContainer(name, args, ty){
     if(name === 'vector'){
@@ -8110,10 +9256,11 @@ class CppInterp {
         let fill = args.length > 1 ? args[1] : 0;
         if(args.length === 1 && ty && ty.args && ty.args[0] && ty.args[0].type){
           const targ = ty.args[0].type;
-          if(['vector','map','set','pair','stack','queue','priority_queue','deque'].includes(targ.name)) fill = this.makeContainer(targ.name);
+          if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array'].includes(targ.name)) fill = this.makeContainer(targ.name);
           else if(targ.name === 'string') fill = '';
         }
-        return new Array(n).fill(fill);
+        // C++ 语义: 每个元素独立拷贝 (Array.fill 会共享同一引用)
+        return Array.from({length: n}, () => this.deepCopyValue(fill));
       }
       return [];
     }
@@ -8122,14 +9269,46 @@ class CppInterp {
     if(name === 'pair') return new CppPair(args[0], args[1]);
     if(name === 'stack') return {__stack: true, a: args[0] && Array.isArray(args[0]) ? args[0].slice() : []};
     if(name === 'queue') return {__queue: true, a: []};
-    if(name === 'priority_queue') return {__pq: true, a: []};
+    if(name === 'priority_queue'){
+      // 第3个模板实参为比较器: std::greater<T> → 最小堆; 默认 less<T> → 最大堆
+      if(globalThis.__PQDBG) console.error('[pq] ty=' + JSON.stringify(ty && ty.args ? ty.args.map(a => a.t === 'targ' && a.type ? a.type.name : String(a.t)) : null));
+      const targs = ty && ty.args;
+      const typed = targs ? targs.filter(x => x && x.t === 'targ') : [];
+      const third = typed[2];
+      const cmpName = (third && third.type && third.type.name) || '';
+      return {__pq: true, a: [], __pqmin: /greater/.test(cmpName), __pqcmp: cmpName};
+    }
     if(name === 'deque') return [];
+    if(name === 'list'){
+      if(args.length === 1 && Array.isArray(args[0])){ const a = args[0].slice(); a.__islist = true; return a; }
+      const a = []; a.__islist = true; return a;
+    }
+    if(name === 'array'){
+      if(args.length === 1 && Array.isArray(args[0])) return args[0].slice();
+      if(args.length >= 1 && isNum(args[0])) return Array.from({length: this.toInt(args[0])}, () => this.deepCopyValue(args.length > 1 ? args[1] : 0));
+      return [];
+    }
+    // 伪随机数引擎: mt19937 / random_device / default_random_engine (确定性 LCG 近似)
+    if(name === 'mt19937' || name === 'random_device' || name === 'default_random_engine' || name === 'minstd_rand'){
+      return this.makeRng(args.length && isNum(args[0]) ? this.toInt(args[0]) : (Date.now() >>> 0));
+    }
     return null;
+  }
+  makeRng(seed){
+    let st = (seed >>> 0) || 0x9e3779b9;
+    // 可调用对象: gen() 每次返回一个 32bit 伪随机数
+    return new CppNative('rng', () => {
+      st = (st + 0x6D2B79F5) | 0;
+      let t = Math.imul(st ^ (st >>> 15), 1 | st);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (t ^ (t >>> 14)) >>> 0;
+    });
   }
 
   catchMatches(v, ctype){
     if(!ctype) return true; // catch(...)
     const n = ctype.name;
+    if(v && v.__cppexc) return n === v.excName || n === 'exception' || (v.excFamily || []).includes(n) || n === 'std::exception';
     if(typeof v === 'string') return n === 'char' || n === 'string';
     if(isNum(v)) return n === 'int' || n === 'double' || n === 'float';
     if(typeof v === 'boolean') return n === 'bool';
@@ -8158,6 +9337,14 @@ class CppInterp {
         const c = env.cell(e.name);
         if(c){ let v = c.v; if(v && v.__ref && !v.__ptrflag) v = v.get(); return v; }
         if(typeof globalThis.__cppTraceName === 'function') globalThis.__cppTraceName(e.name);
+        if(e.name.endsWith('::ctor')){
+          const bn = e.name.slice(0, -6);
+          if(bn === 'vector' || bn === 'priority_queue' || bn === 'queue' || bn === 'stack' || bn === 'deque' || bn === 'list' || bn === 'set' || bn === 'map') return {__emptyctor: bn};
+        }
+        if(e.name.includes('numeric_limits')){
+          const mnl = /numeric_limits<([^>]*)>/.exec(e.name);
+          return {__nlim: mnl ? mnl[1] : 'int'};
+        }
         if(e.name.includes('::')){
           const parts = e.name.split('::');
           const cls = this.findClass(parts[0]);
@@ -8187,6 +9374,7 @@ class CppInterp {
         }
         if(e.op === '*'){
           const v = derefRef(await this.eval(e.e, env));
+          if(v && v.__iter) return v.v[v.pos];
           if(v && v.__ref) return v.get();
           if(v && v.__boxed) return v.cell.v;
           return v;
@@ -8226,9 +9414,12 @@ class CppInterp {
         // 指针参数: 指向容器对象时 arr[0] 即 *arr; 指向裸 C 数组时 arr[0] 即首元素
         if(xr && xr.__ref && this.toInt(await this.eval(e.i, env)) === 0){
           const derefed = xr.get();
-          if(derefed && (derefed.__cppmap || derefed.__cppset || (derefed.__cppobj && !derefed.__carray))) return derefed;
+          // 指向容器(vector/map/set/对象)的指针: p[0] 即 *p; 指向 C 数组(int* + new[])的指针: p[0] 即首元素
+          if(derefed && (Array.isArray(derefed) && !derefed.__carray || derefed.__cppmap || derefed.__cppset || (derefed.__cppobj && !derefed.__carray))) return derefed;
         }
-        const x = derefRef(xr);
+        let x = derefRef(xr);
+        let dd2 = 0;
+        while(x && x.__ref && x.__ptrflag && dd2++ < 4) x = derefRef(x); // 指针参数 ref 链产物
         const rawKey2 = await this.eval(e.i, env);
         const i = x && x.__cppmap ? rawKey2 : this.toInt(rawKey2);
         if(Array.isArray(x)){
@@ -8251,7 +9442,8 @@ class CppInterp {
           const ov = this.findMethod(x.clsName, 'operator[]');
           if(ov){ const m = this.pickOverload(ov, [i]); return this.invokeMethod(x, m, [i]); }
         }
-        throw new ThrowSig('该类型不支持下标');
+        { let inner2 = null; try { inner2 = x && x.__ref ? x.get() : null; } catch(e4) {}
+        throw new ThrowSig('该类型不支持下标 (实际类型: ' + (x === null ? 'null' : x === undefined ? 'undefined' : Array.isArray(x) ? 'array' : x.__cppbox ? 'boxed' : x.__ref ? 'ref' : x.__ptrarith ? 'ptrarith' : typeof x) + (x && x.constructor ? '/' + x.constructor.name : '') + ' inner=' + (inner2 === null ? 'null' : Array.isArray(inner2) ? 'array(' + inner2.length + ')' : typeof inner2 + (inner2 && typeof inner2 === 'object' ? ':' + Object.keys(inner2).slice(0, 6).join(',') + (inner2.__carray ? ' CARRAY' : '') : '')) + ')'); }
       }
       case 'member': {
         if(e.scope) return await this.memberScoped(e, env);
@@ -8297,8 +9489,14 @@ class CppInterp {
         return this.convertTo(v, e.type);
       }
       case 'convert': {
-        // T(x, ...) — 直接取实参求值, 不把 T 当变量
-        if(e.e && e.e.t === 'call'){
+        // T(x, ...) — 若 T 是注册过的可调用类型(标准异常类等), 真正调用其构造器
+        if(e.e && e.e.t === 'call' && e.type && e.type.name){
+          const ctorCell = env.cell(e.type.name);
+          if(ctorCell && ctorCell.v && ctorCell.v.__native){
+            const args4 = [];
+            for(const a of e.e.args) args4.push(await this.eval(a, env));
+            return this.callValue(ctorCell.v, args4);
+          }
           const vals3 = [];
           for(const a of e.e.args) vals3.push(await this.eval(a, env));
           return this.convertTo(vals3[0], e.type);
@@ -8307,7 +9505,7 @@ class CppInterp {
         return this.convertTo(v, e.type);
       }
       case 'braceinit': {
-        return this.evalBraceContainer(e.type ? {name: e.type.name} : {name: 'vector'}, e.items, env);
+        return this.evalBraceContainer(e.type ? e.type : {name: 'vector'}, e.items, env);
       }
       case 'bracelit': {
         const vals2 = [];
@@ -8407,6 +9605,7 @@ class CppInterp {
     if(isNum(a) && isNum(b)) return a === b;
     if(typeof a === 'string' && typeof b === 'string') return a === b;
     if((a === null && b === undefined) || (a === undefined && b === null)) return true;
+    if(a && a.__iter && b && b.__iter) return a.v === b.v && a.pos === b.pos;
     if(a && a.__pair && b && b.__pair) return this.cppEq(a.first, b.first) && this.cppEq(a.second, b.second);
     if(a && a.__cppobj && b && b.__cppobj){
       const ov = this.findMethod(a.clsName, 'operator==');
@@ -8415,6 +9614,7 @@ class CppInterp {
     return false;
   }
   numAdd(v, d){
+    if(v && v.__iter) return new CppIter(v.v, v.pos + d, v.kind);
     if(typeof v === 'string' && v.length === 1) return String.fromCharCode(v.charCodeAt(0) + d);
     return v + d;
   }
@@ -8473,12 +9673,15 @@ class CppInterp {
     }
     if(lhs.t === 'un' && lhs.op === '*'){
       const p = await this.eval(lhs.e, env);
+      if(p && p.__iter){ p.v[p.pos] = val; return; }
       if(p && p.__boxed){ p.cell.v = val; return; }
       if(p && p.__ref){ p.set(val); return; }
       throw new ThrowSig('无效的解引用赋值');
     }
     if(lhs.t === 'index'){
-      const x = derefRef(await this.eval(lhs.x, env));
+      let x = derefRef(await this.eval(lhs.x, env));
+        let dd3 = 0;
+        while(x && x.__ref && x.__ptrflag && dd3++ < 4) x = derefRef(x);
       const rawKey = await this.eval(lhs.i, env);
       const i = x && x.__cppmap ? rawKey : this.toInt(rawKey);
       if(Array.isArray(x)){
@@ -8547,7 +9750,8 @@ class CppInterp {
       throw new ThrowSig("class " + obj.clsName + " 没有成员 '" + name + "'");
     }
     if(typeof obj === 'string') return this.stringMember(obj, name);
-    if(Array.isArray(obj)) return this.vectorMember(obj, name);
+    if(Array.isArray(obj)) return obj.__islist ? this.listMember(obj, name) : this.vectorMember(obj, name);
+    if(obj && obj.__cppexc) return name === 'what' ? new CppNative('what', () => obj.msg) : null;
     if(obj && obj.__cppmap) return this.mapMember(obj, name);
     if(obj && obj.__cppset) return this.setMember(obj, name);
     if(obj && obj.__pair) return name === 'first' ? obj.first : name === 'second' ? obj.second : null;
@@ -8582,7 +9786,15 @@ class CppInterp {
     return isNaN(n2) ? 0 : n2;
   }
   async evalCall(e, env){
-    const f = await this.eval(e.f, env);
+    let f = await this.eval(e.f, env);
+    if(f && f.__emptyctor) return [];
+    if(f && f.__nlim){
+      const tn = f.__nlim;
+      const fn = /(::)(\w+)$/.exec(e.f.name || '');
+      const op = fn ? fn[2] : (e.f.name || '').endsWith('max') ? 'max' : 'min';
+      if(op === 'max' || op === 'lowest') return tn === 'int' ? 2147483647 : Number.MAX_SAFE_INTEGER;
+      return tn === 'int' ? -2147483648 : -Number.MAX_SAFE_INTEGER;
+    }
     const args = [];
     for(const a of e.args){
       // 左值参数包装: 引用形参可绑定, 值形参取 __val
@@ -8639,7 +9851,7 @@ class CppInterp {
       const env = new CppEnv(f.env);
       let ai = 0;
       for(const pp of f.params || []){
-        let v = ai < args.length ? this.unwrapArg(args[ai]) : this.defaultOf(pp.type);
+        let v = ai < args.length ? this.unwrapArg(args[ai]) : (pp.dflt ? this.evalSyncLike(pp.dflt) : this.defaultOf(pp.type));
         if(pp.type && pp.type.ref){
           const a = ai < args.length ? args[ai] : null;
           if(a && a.__ref) v = a;
@@ -8685,7 +9897,7 @@ class CppInterp {
         const env = new CppEnv(f.env);
         let ai = 0;
         for(const pp of f.params || []){
-          let v = ai < args.length ? this.unwrapArg(args[ai]) : this.defaultOf(pp.type);
+          let v = ai < args.length ? this.unwrapArg(args[ai]) : (pp.dflt ? this.evalSyncLike(pp.dflt) : this.defaultOf(pp.type));
           if(pp.type && pp.type.ref){
             const a = ai < args.length ? args[ai] : null;
             if(a && a.__ref) v = a;
@@ -8716,7 +9928,10 @@ class CppInterp {
         }
       } finally { this.depth--; }
     }
-    if(f && f.__native) return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a));
+    if(f && f.__native){
+      try { return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a)); }
+      catch(e3){ if(e3 && e3.__throw && !e3.__nativename){ e3.__nativename = f.name; e3.stack = new Error().stack; } throw e3; }
+    }
     if(f && f.__classref){
       return await this.construct(f.__classref, args);
     }
@@ -8742,7 +9957,7 @@ class CppInterp {
     this.bindFields(obj, cenv);
     let ai = 0;
     for(const pp of m.params || []){
-      let v = ai < args.length ? this.unwrapArg(args[ai]) : this.defaultOf(pp.type);
+      let v = ai < args.length ? this.unwrapArg(args[ai]) : (pp.dflt ? this.evalSyncLike(pp.dflt) : this.defaultOf(pp.type));
       if(pp.type && pp.type.ref){
         const a = ai < args.length ? args[ai] : null;
         if(a && a.__ref) v = a;
@@ -8792,7 +10007,10 @@ class CppInterp {
         case 'call': {
           const f = this.evalSync(e.f, env);
           const args = e.args.map(a => this.evalSync(a, env));
-          if(f && f.__native) return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a));
+          if(f && f.__native){
+            try { return f.fn(args.map(a => (a && a.__argcell) ? a.__val : a)); }
+            catch(e3){ if(e3 && e3.__throw && !e3.__nativename){ e3.__nativename = f.name; e3.stack = new Error().stack; } throw e3; }
+          }
           return null;
         }
         default: return null;
@@ -8838,9 +10056,9 @@ class CppInterp {
   async streamRead(cin, target, targetExpr, env){
     const tok = this.readToken();
     if(tok === null){
-      const e2 = new Error('cin 读取失败: 输入已结束');
-      e2.__throw = true;
-      throw e2;
+      // C++11 语义: 提取失败置 0 (cin 进入 fail 态), 不抛出
+      try { await this.assignTo(targetExpr, 0, env); } catch(e3) {}
+      return cin;
     }
     const cur = derefRef(await this.eval(targetExpr, env));
     let v = tok;
@@ -8897,11 +10115,68 @@ class CppInterp {
       case 'at': return N((a) => { const i = this.toInt(a[0]); if(i < 0 || i >= v.length){ const e2 = new Error('vector::_M_range_check'); e2.__throw = true; throw e2; } return v[i]; });
       case 'resize': return N((a) => { const n = this.toInt(a[0]); const fill = a.length > 1 ? a[1] : 0; while(v.length < n) v.push(fill); v.length = Math.min(v.length, n); return undefined; });
       case 'insert': return N((a) => { const it = a[0]; const pos = it && it.__iter ? it.pos : this.toInt(a[0]); v.splice(pos, 0, a[1] && a[1].__ref ? a[1].get() : a[1]); return undefined; });
-      case 'erase': return N((a) => { const it = a[0]; if(it && it.__iter){ v.splice(it.pos, 1); return undefined; } const pos = this.toInt(a[0]); v.splice(pos, a.length > 1 ? this.toInt(a[1]) : 1); return undefined; });
+      case 'erase': return N((a) => { const it = a[0]; if(it && it.__iter){ v.splice(it.pos, 1); return new CppIter(v, it.pos, v.__islist ? 'list' : 'vec'); } const pos = this.toInt(a[0]); v.splice(pos, a.length > 1 ? this.toInt(a[1]) : 1); return new CppIter(v, pos, v.__islist ? 'list' : 'vec'); });
       case 'begin': return N(() => new CppIter(v, 0, 'vec'));
       case 'end': return N(() => new CppIter(v, v.length, 'vec'));
     }
     throw new ThrowSig('vector 没有方法 ' + name);
+  }
+  listMember(v, name){
+    const N = (fn) => new CppNative(name, fn);
+    switch(name){
+      case 'push_back': return N((a) => { v.push(a[0] && a[0].__ref ? a[0].get() : a[0]); return undefined; });
+      case 'push_front': return N((a) => { v.unshift(a[0] && a[0].__ref ? a[0].get() : a[0]); return undefined; });
+      case 'pop_back': return N(() => v.pop());
+      case 'pop_front': return N(() => v.shift());
+      case 'front': return N(() => v[0]);
+      case 'back': return N(() => v[v.length - 1]);
+      case 'size': return N(() => v.length);
+      case 'empty': return N(() => v.length === 0);
+      case 'clear': return N(() => { v.length = 0; return undefined; });
+      case 'at': return N((a) => v[this.toInt(a[0])]);
+      case 'resize': return N((a) => { const n2 = this.toInt(a[0]); const fill = a.length > 1 ? a[1] : 0; while(v.length < n2) v.push(fill); v.length = Math.min(v.length, n2); return undefined; });
+      case 'insert': return N((a) => { const it = a[0]; const pos = it && it.__iter ? it.pos : this.toInt(a[0]); v.splice(pos, 0, a[1] && a[1].__ref ? a[1].get() : a[1]); return undefined; });
+      case 'erase': return N((a) => { const it = a[0]; if(it && it.__iter){ v.splice(it.pos, 1); return new CppIter(v, it.pos, 'list'); } const pos = this.toInt(a[0]); v.splice(pos, a.length > 1 ? this.toInt(a[1]) : 1); return new CppIter(v, pos, 'list'); });
+      case 'begin': return N(() => new CppIter(v, 0, 'list'));
+      case 'end': return N(() => new CppIter(v, v.length, 'list'));
+      case 'merge': return N((a) => {
+        const o = a[0]; if(!(o && o.__islist)) return undefined;
+        const out = [];
+        let i = 0, j = 0;
+        while(i < v.length && j < o.length) out.push(this.lessVal(o[j], v[i]) ? o[j++] : v[i++]);
+        while(i < v.length) out.push(v[i++]);
+        while(j < o.length) out.push(o[j++]);
+        v.length = 0; for(const x of out) v.push(x);
+        o.length = 0;
+        return undefined;
+      });
+      case 'unique': return N(() => { const out = []; for(const x of v){ if(!out.length || !this.cppEq(out[out.length - 1], x)) out.push(x); } v.length = 0; for(const x of out) v.push(x); return undefined; });
+      case 'remove': return N((a) => { const val = a[0]; const keep = v.filter((x) => !this.cppEq(x, val)); v.length = 0; for(const x of keep) v.push(x); return undefined; });
+      case 'reverse': return N(() => { v.reverse(); return undefined; });
+      case 'sort': return N((a) => { this.sortArrInPlace(v, a[0]); return undefined; });
+      case 'splice': return N((a) => {
+        const o = a[0]; if(!(o && o.__islist)) return undefined;
+        if(a.length === 2 && a[1] && a[1].__iter){ const p = a[1].pos; const x = o[p]; o.splice(p, 1); v.push(x); return undefined; }
+        if(a.length === 3 && a[1] && a[1].__iter && a[2] && a[2].__iter){ const x = o[a[1].pos]; o.splice(a[1].pos, 1); v.push(x); return undefined; }
+        for(const x of o.slice()) v.push(x); o.length = 0;
+        return undefined;
+      });
+    }
+    throw new ThrowSig('list 没有方法 ' + name);
+  }
+  sortArrInPlace(arr, cmp){
+    if(cmp && (cmp.__cppfunc || cmp.__native)){
+      const syncFn = globalThis.__cppCallSync;
+      arr.sort((x, y) => { const r = cmp.__cppfunc ? (syncFn ? syncFn(cmp, [x, y]) : null) : cmp.fn([x, y]); return this.truthy(r) ? -1 : 1; });
+      return;
+    }
+    arr.sort((x, y) => { if(isNum(x) && isNum(y)) return x - y; if(typeof x === 'string' && typeof y === 'string') return x < y ? -1 : x > y ? 1 : 0; return 0; });
+  }
+  lessVal(a, b){
+    if(isNum(a) && isNum(b)) return a < b;
+    if(typeof a === 'string' && typeof b === 'string') return a < b;
+    if(a && a.__pair && b && b.__pair) return this.lessVal(a.first, b.first) || (this.cppEq(a.first, b.first) && this.lessVal(a.second, b.second));
+    return false;
   }
   mapMember(m, name){
     const N = (fn) => new CppNative(name, fn);
@@ -8955,8 +10230,23 @@ class CppInterp {
       }
     }
     if(a.__pq){
+      // pair/数值的字典序比较 (pair 先比 first 再比 second)
+      const cmpV = (x, y) => {
+        if(x && x.__pair && y && y.__pair){
+          const c = cmpV(x.first, y.first);
+          return c !== 0 ? c : cmpV(x.second, y.second);
+        }
+        const nx = typeof x === 'number' ? x : Number(x);
+        const ny = typeof y === 'number' ? y : Number(y);
+        return nx < ny ? -1 : nx > ny ? 1 : 0;
+      };
       switch(name){
-        case 'push': return N((x) => { a.a.push(x[0]); a.a.sort((p, q) => (p < q ? 1 : p > q ? -1 : 0)); return undefined; });
+        case 'push': {
+          const cmpFn = a.__pqmin
+            ? (p, q) => cmpV(p, q)                        // greater → 升序, top 为最小
+            : (p, q) => -cmpV(p, q);                      // less → 降序, top 为最大
+          return N((x) => { a.a.push(x[0]); a.a.sort(cmpFn); return undefined; });
+        }
         case 'pop': return N(() => a.a.shift());
         case 'top': return N(() => a.a[0]);
         case 'empty': return N(() => a.a.length === 0);
@@ -9036,6 +10326,46 @@ CppInterp.prototype.installStd = function(){
     return undefined;
   }));
   G('make_pair', N('make_pair', (a) => new CppPair(iv.refGet(a[0]), iv.refGet(a[1]))));
+  G('memset', N('memset', (a) => {
+    const v = iv.refGet(a[0]);
+    if(Array.isArray(v) && iv.toInt(a[1]) === 0) v.fill(0);
+    return v;
+  }));
+  G('memcpy', N('memcpy', (a) => iv.refGet(a[0])));
+  /* std::shuffle(first, last, eng) — Fisher-Yates, eng 为可调用 RNG */
+  G('shuffle', N('shuffle', (a) => {
+    const arr = a[0] && a[0].__iter ? a[0].v : (Array.isArray(a[0]) ? a[0] : null);
+    const start = a[0] && a[0].__iter ? a[0].pos : 0;
+    const end = a[1] && a[1].__iter ? a[1].pos : (arr ? arr.length : 0);
+    if(!arr) return undefined;
+    const rand32 = () => {
+      const eng = a[2];
+      if(eng && eng.__native) return iv.toInt(eng.fn([])) >>> 0;
+      if(typeof eng === 'function') return iv.toInt(eng()) >>> 0;
+      return (Date.now() * 2654435761) >>> 0;
+    };
+    for(let i = end - 1; i > start; i--){
+      const j = start + (rand32() % (i - start + 1));
+      const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+    }
+    return undefined;
+  }));
+  /* 标准异常类: throw std::domain_error("msg") → {__cppexc} 对象; catch 按名字/家族匹配 */
+  const EXC_DEF = {
+    domain_error: ['logic_error', 'exception'],
+    invalid_argument: ['logic_error', 'exception'],
+    length_error: ['logic_error', 'exception'],
+    out_of_range: ['logic_error', 'exception'],
+    logic_error: ['exception'],
+    runtime_error: ['exception'],
+    range_error: ['runtime_error', 'exception'],
+    overflow_error: ['runtime_error', 'exception'],
+    underflow_error: ['runtime_error', 'exception'],
+  };
+  for(const [en, fam] of Object.entries(EXC_DEF)){
+    const ctor = N(en, (a) => ({__cppexc: true, excName: en, excFamily: fam, msg: a.length ? iv.toStr(a[0]) : en}));
+    this.globals.declare(en, ctor);
+  }
 
   /* ---------- algorithm ---------- */
   const containerOf = (x) => {
@@ -9071,6 +10401,7 @@ CppInterp.prototype.installStd = function(){
       });
     }
   }
+  globalThis.__cppCallSync = callSync;
   function callSync(f, args){
     // 同步调用 CppFunc(用于 sort 比较器等回调)
     if(f.__native) return f.fn(args);
@@ -9213,6 +10544,12 @@ CppInterp.prototype.installStd = function(){
   G('RAND_MAX', 32767);
   G('INT_MAX', 2147483647);
   G('INT_MIN', -2147483648);
+  G('INT32_MAX', 2147483647);
+  G('INT32_MIN', -2147483648);
+  G('UINT32_MAX', 4294967295);
+  G('INT64_MAX', 9223372036854775807);
+  G('UINT64_MAX', 18446744073709551615);
+  G('SIZE_MAX', 4294967295);
   G('DBL_MAX', Number.MAX_VALUE);
 
   /* ---------- Ref 工具 ---------- */
