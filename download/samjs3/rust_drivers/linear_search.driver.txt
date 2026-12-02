@@ -1,0 +1,1 @@
+fn main() { let a = vec![10, 20, 30, 40]; println!("{:?} {:?}", linear_search(&30, &a), linear_search(&50, &a)); }

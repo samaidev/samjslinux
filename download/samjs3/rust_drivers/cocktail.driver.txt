@@ -1,0 +1,1 @@
+fn main() { let mut v = vec![5, 1, 4, 2, 8, 0, 9]; cocktail_shaker_sort(&mut v); println!("{:?}", v); let mut e: Vec<i32> = vec![]; cocktail_shaker_sort(&mut e); println!("{:?}", e); }

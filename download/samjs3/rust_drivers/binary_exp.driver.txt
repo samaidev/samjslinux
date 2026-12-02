@@ -1,0 +1,1 @@
+fn main() { println!("{} {}", binary_exponentiation(2, 10), binary_exponentiation(3, 13)); }

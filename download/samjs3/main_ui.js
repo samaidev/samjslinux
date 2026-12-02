@@ -65,6 +65,7 @@ function detectLang(code){
   const t = code.trim();
   if(t.includes('#include') || /\bstd::/.test(t)) return 'cpp';
   if(/^(package main|func main)/m.test(t) || /\bfmt\.Print/.test(t)) return 'go';
+  if(/\bfn\s+main\s*\(/.test(t) || /println!\s*\(/.test(t) || /\blet\s+mut\s+/.test(t)) return 'rust';
   return 'py';
 }
 function run(code, lang){
@@ -72,9 +73,11 @@ function run(code, lang){
   lang = lang || detectLang(code);
   busy = true;
   statusEl.hidden = false;
-  statusEl.textContent = lang === 'py' ? '运行中 (自研 Python 引擎)...' : '运行中 (自研 Go 引擎)...';
+  const langName = {py: 'python3', go: 'go run', cpp: 'g++', rust: 'rustc'}[lang] || lang;
+  const engineName = {py: '自研 Python 引擎', go: '自研 Go 引擎', cpp: '自研 C++ 引擎', rust: '自研 Rust 引擎'}[lang] || lang;
+  statusEl.textContent = '运行中 (' + engineName + ')...';
   document.getElementById('btn-stop').style.display = '';
-  write('\x1b[90m$ ' + (lang === 'py' ? 'python3' : 'go run') + ' <输入>\x1b[0m\n');
+  write('\x1b[90m$ ' + langName + ' <输入>\x1b[0m\n');
   ensureWorker().postMessage({op: 'run', lang, code, stdin: document.getElementById('stdin-ta').value});
 }
 function stop(){
@@ -220,6 +223,53 @@ const DEMOS = {
     '\t\tcout << "捕获: " << msg << endl;',
     '\t}',
     '\treturn 0;',
+    '}',
+  ].join('\n')],
+  'rust1': ['rust', [
+    'fn main() {',
+    '\t// 结构体 + impl + match + 迭代器',
+    '\tstruct Shape {',
+    '\t\tname: String,',
+    '\t\tw: f64,',
+    '\t\th: f64,',
+    '\t}',
+    '',
+    '\timpl Shape {',
+    '\t\tfn new(name: &str, w: f64, h: f64) -> Self {',
+    '\t\t\tShape { name: name.to_string(), w, h }',
+    '\t\t}',
+    '\t\tfn area(&self) -> f64 { self.w * self.h }',
+    '\t}',
+    '',
+    '\tenum Op {',
+    '\t\tAdd,',
+    '\t\tMul,',
+    '\t}',
+    '',
+    '\timpl Op {',
+    '\t\tfn apply(&self, a: i32, b: i32) -> i32 {',
+    '\t\t\tmatch self {',
+    '\t\t\t\tOp::Add => a + b,',
+    '\t\t\t\tOp::Mul => a * b,',
+    '\t\t\t}',
+    '\t\t}',
+    '\t}',
+    '',
+    '\tlet shapes = vec![Shape::new("矩形", 3.0, 4.0), Shape::new("方形", 5.0, 5.0)];',
+    '\tfor s in &shapes {',
+    '\t\tprintln!("{} 面积 = {}", s.name, s.area());',
+    '\t}',
+    '',
+    '\tlet squares: Vec<i32> = (1..6).map(|x| x * x).collect();',
+    '\tprintln!("平方: {:?}", squares);',
+    '\tprintln!("Add: {} Mul: {}", Op::Add.apply(2, 3), Op::Mul.apply(2, 3));',
+    '',
+    '\tlet mut v = vec![5, 1, 4, 2, 8];',
+    '\tv.sort();',
+    '\tprintln!("排序: {:?}", v);',
+    '',
+    '\tlet sum: i32 = squares.iter().sum();',
+    '\tprintln!("平方和 = {}", sum);',
     '}',
   ].join('\n')],
   'go2': ['go', [

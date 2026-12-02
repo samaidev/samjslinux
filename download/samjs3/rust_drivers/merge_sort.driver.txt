@@ -1,0 +1,1 @@
+fn main() { let mut v = vec![38, 27, 43, 3, 9, 82, 10]; top_down_merge_sort(&mut v); println!("{:?}", v); let mut w = vec![7, 3, 1, 9]; bottom_up_merge_sort(&mut w); println!("{:?}", w); }

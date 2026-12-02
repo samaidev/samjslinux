@@ -1,0 +1,1 @@
+fn main() { let mut v = vec![5, 1, 4, 2, 8]; bubble_sort(&mut v); println!("{:?}", v); let mut s = vec!["pear", "apple", "orange"]; bubble_sort(&mut s); println!("{:?}", s); }

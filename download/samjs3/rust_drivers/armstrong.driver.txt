@@ -1,0 +1,1 @@
+fn main() { println!("{} {} {}", is_armstrong_number(153), is_armstrong_number(154), is_armstrong_number(9474)); }

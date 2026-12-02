@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const eval1 = (f) => eval(fs.readFileSync(f, 'utf8'));
 
-const DIR = '/tmp/realcode';
+const DIR = fs.existsSync('/tmp/realcode/py') ? '/tmp/realcode' : path.join(__dirname, '..', '..', 'scripts', 'realcode_corpus');
 const OUTDIR = '/home/z/my-project/download/samjs3/realtest';
 fs.mkdirSync(OUTDIR, {recursive: true});
 
@@ -100,6 +100,19 @@ async function runGo(file){
   } catch(e){ return {ok: false, out: cap.join(''), error: String(e && e.message || e)}; }
 }
 
+/* ---------------- Rust ---------------- */
+async function runRust(file){
+  const cap = [];
+  const base = path.basename(file, '.rs');
+  let src = fs.readFileSync(file, 'utf8');
+  const drv = path.join(__dirname, 'rust_drivers', base + '.driver.txt');
+  if(fs.existsSync(drv)) src = src + '\n\n' + fs.readFileSync(drv, 'utf8');
+  try {
+    const r = await globalThis.Rust.run({code: src, out: (s) => cap.push(s), err: (s) => cap.push(s), stdin: ''});
+    return {ok: r.ok, out: cap.join(''), error: r.error || ''};
+  } catch(e){ return {ok: false, out: cap.join(''), error: String(e && e.message || e)}; }
+}
+
 function dijkstra_bundle(d){
   const strip = (f) => fs.readFileSync(d + f, 'utf8').replace(/^package \w+/m, '').replace(/^import [\s\S]*?\n\n/m, '');
   return 'package main\n' + [strip('graph.go'), strip('heapsort.go'), strip('dijkstra.go')].join('\n');
@@ -114,7 +127,8 @@ function errKind(error){
   eval1(path.join(__dirname, 'py.js'));
   eval1(path.join(__dirname, 'go.js'));
   eval1(path.join(__dirname, 'cpp.js'));
-  const results = {py: [], cpp: [], go: []};
+  eval1(path.join(__dirname, 'rust.js'));
+  const results = {py: [], cpp: [], go: [], rust: []};
   for(const f of fs.readdirSync(DIR + '/py')){
     const r = runPy(DIR + '/py/' + f);
     results.py.push({file: f, ...r, kind: errKind(r.error)});
@@ -128,8 +142,15 @@ function errKind(error){
     const r = await runGo(DIR + '/go/' + f);
     results.go.push({file: f, ...r, kind: errKind(r.error)});
   }
+  const rustDir = path.join(__dirname, '..', '..', 'scripts', 'realcode_corpus', 'rust');
+  if(fs.existsSync(rustDir)){
+    for(const f of fs.readdirSync(rustDir)){
+      const r = await runRust(path.join(rustDir, f));
+      results.rust.push({file: f, ...r, kind: errKind(r.error)});
+    }
+  }
   fs.writeFileSync(OUTDIR + '/results.json', JSON.stringify(results, null, 2));
-  for(const lang of ['py', 'cpp', 'go']){
+  for(const lang of ['py', 'cpp', 'go', 'rust']){
     const ok = results[lang].filter(r => r.ok).length;
     console.log('====', lang.toUpperCase(), ok + '/' + results[lang].length, '====');
     for(const r of results[lang]){

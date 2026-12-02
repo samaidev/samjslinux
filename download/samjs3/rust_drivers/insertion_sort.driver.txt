@@ -1,0 +1,1 @@
+fn main() { let mut v = vec![12, 11, 13, 5, 6]; insertion_sort(&mut v); println!("{:?}", v); }

@@ -1,0 +1,1 @@
+fn main() { let mut v = vec![64, 25, 12, 22, 11]; selection_sort(&mut v); println!("{:?}", v); }

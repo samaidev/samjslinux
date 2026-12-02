@@ -1,0 +1,1 @@
+fn main() { println!("{} {} {} {}", prime_check(29), prime_check(30), prime_check(2), prime_check(9809)); }

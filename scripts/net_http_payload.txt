@@ -1,0 +1,153 @@
+  // ---- net/http (客户端 fetch + 虚拟回环服务端) ----
+  reg('net/http', () => {
+    const {m, N} = mkMod('net/http');
+    const STATUSES = {100:'Continue',101:'Switching Protocols',200:'OK',201:'Created',202:'Accepted',204:'No Content',301:'Moved Permanently',302:'Found',304:'Not Modified',400:'Bad Request',401:'Unauthorized',403:'Forbidden',404:'Not Found',405:'Method Not Allowed',408:'Request Timeout',409:'Conflict',410:'Gone',418:"I'm a teapot",429:'Too Many Requests',500:'Internal Server Error',501:'Not Implemented',502:'Bad Gateway',503:'Service Unavailable',504:'Gateway Timeout'};
+    m.ns.set('StatusOK', 200);
+    m.ns.set('StatusCreated', 201);
+    m.ns.set('StatusAccepted', 202);
+    m.ns.set('StatusNoContent', 204);
+    m.ns.set('StatusBadRequest', 400);
+    m.ns.set('StatusUnauthorized', 401);
+    m.ns.set('StatusForbidden', 403);
+    m.ns.set('StatusNotFound', 404);
+    m.ns.set('StatusInternalServerError', 500);
+    m.ns.set('MethodGet', 'GET');
+    m.ns.set('MethodPost', 'POST');
+    m.ns.set('MethodPut', 'PUT');
+    m.ns.set('MethodDelete', 'DELETE');
+    m.ns.set('MethodPatch', 'PATCH');
+    m.ns.set('MethodHead', 'HEAD');
+    N('StatusText', (a) => STATUSES[iv.toNum(a[0])] || '');
+    N('CanonicalHeaderKey', (a) => String(a[0]).split('-').map((p) => p ? p[0].toUpperCase() + p.slice(1).toLowerCase() : p).join('-'));
+
+    /* Header: map[string][]string 语义 */
+    const mkHeader = (init) => {
+      const h = {__ghttpheader: true, h: new Map(),
+        Get(k){ const v = this.h.get(String(k).toLowerCase()); return v && v.length ? v[0] : ''; },
+        Set(k, v){ this.h.set(String(k).toLowerCase(), [String(v)]); return null; },
+        Add(k, v){ const kk = String(k).toLowerCase(); const cur = this.h.get(kk) || []; cur.push(String(v)); this.h.set(kk, cur); return null; },
+        Del(k){ this.h.delete(String(k).toLowerCase()); return null; },
+        Values(k){ return this.h.get(String(k).toLowerCase()) || []; },
+        Len(){ return this.h.size; },
+      };
+      if(init) for(const [k, v] of init) h.h.set(k, v);
+      return h;
+    };
+    m.ns.set('Header', GNative('Header', () => mkHeader()));
+
+    /* 读体源统一取字符串 */
+    const bodyStr = (r) => {
+      if(r === null || r === undefined) return '';
+      if(r.__ghttobody) return r.s;
+      if(r.__stringsReader) return r.s;
+      if(r.__gbuffer) return r.String();
+      if(r.__bytesreader) return r.data.map((x) => String.fromCharCode(iv.toNum(x))).join('');
+      if(typeof r === 'string') return r;
+      return '';
+    };
+    const mkBody = (s) => ({__ghttobody: true, s: String(s || ''),
+      Read(bs){ if(!this.s.length) return new GTuple([0, new GError('EOF')]); const n = Math.min(this.s.length, Array.isArray(bs) ? bs.length : 1); const chunk = this.s.slice(0, n); for(let i = 0; i < n; i++) bs[i] = chunk.charCodeAt(i); this.s = this.s.slice(n); return new GTuple([n, null]); },
+      Close(){ return null; },
+      Len(){ return this.s.length; },
+    });
+
+    /* 虚拟回环路由 — HandleFunc 注册, localhost 请求本地分发 */
+    const routes = iv.__httproutes || (iv.__httproutes = []);
+    const matchRoute = (path) => {
+      let best = null;
+      for(const rt of routes){
+        if(rt.pattern === path) return rt;
+        if(rt.pattern.endsWith('/') && path.startsWith(rt.pattern)){ if(!best || rt.pattern.length > best.pattern.length) best = rt; }
+      }
+      if(!best){
+        for(const rt of routes){ if(rt.pattern === '/') best = rt; }
+      }
+      return best;
+    };
+    const mkWriter = () => ({__ghttppw: true, buf: [], code: 200, hdr: mkHeader(),
+      Write(b){ this.buf.push(typeof b === 'string' ? b : (Array.isArray(b) ? b.map((x) => String.fromCharCode(iv.toNum(x))).join('') : String(b))); return null; },
+      WriteString(s){ this.buf.push(String(s)); return null; },
+      WriteHeader(c){ this.code = iv.toNum(c); return null; },
+      Header(){ return this.hdr; },
+      text(){ return this.buf.join(''); },
+    });
+    const mkReq = (method, urlStr, bodySrc, hdr) => {
+      let path = '/', query = '', host = '';
+      try {
+        const u = new URL(urlStr);
+        path = u.pathname || '/';
+        query = u.search ? u.search.slice(1) : '';
+        host = u.host;
+      } catch(e){ const m2 = String(urlStr).match(/^https?:\/\/([^\/]+)(\/[^?]*)?(\?(.*))?$/); if(m2){ host = m2[1]; path = m2[2] || '/'; query = m2[4] || ''; } else path = String(urlStr); }
+      const qmap = new GMap();
+      for(const kv of query.split('&')){ if(!kv) continue; const [k, v] = kv.split('='); if(k) qmap.set(k, decodeURIComponent((v || '').replace(/\+/g, ' '))); }
+      return {__ghttpreq: true, Method: method, Host: host, RequestURI: path + (query ? '?' + query : ''), Proto: 'HTTP/1.1',
+        URL: {__ghttpurl: true, Path: path, RawQuery: query, Host: host, Query(){ return qmap; }, String(){ return path + (query ? '?' + query : ''); }},
+        Header: hdr || mkHeader(), Body: mkBody(bodyStr(bodySrc)),
+        FormValue(k){ const q = qmap; if(q.has(String(k))) return q.get(String(k)); const b = bodyStr(bodySrc); const m3 = new URLSearchParams(b); return m3.get(String(k)) || ''; },
+      };
+    };
+    const runHandler = async (rt, w, r) => {
+      try { await iv.callFunc(rt.fn, [w, r]); }
+      catch(e){ if(e && e.__gpanic) w.code = 500; else throw e; }
+    };
+    const virtualDispatch = async (method, urlStr, bodySrc, hdr) => {
+      let host = '';
+      try { host = new URL(urlStr).host; } catch(e){ const m4 = String(urlStr).match(/^https?:\/\/([^\/]+)/); host = m4 ? m4[1] : ''; }
+      const hostname = host.split(':')[0];
+      if(!routes.length || !['localhost', '127.0.0.1', '0.0.0.0', '::1'].includes(hostname)) return null;
+      const r = mkReq(method, urlStr, bodySrc, hdr);
+      const rt = matchRoute(r.URL.Path);
+      const w = mkWriter();
+      if(rt) await runHandler(rt, w, r);
+      else { w.code = 404; w.buf.push('404 page not found'); }
+      return {StatusCode: w.code, Status: w.code + ' ' + (STATUSES[w.code] || ''), Header: w.hdr, Body: mkBody(w.text()), ContentLength: w.text().length, __ghttresp: true};
+    };
+    const realFetch = async (method, urlStr, bodySrc, hdr) => {
+      const init = {method, headers: {}};
+      if(bodySrc !== null && bodySrc !== undefined && method !== 'GET' && method !== 'HEAD') init.body = bodyStr(bodySrc);
+      if(hdr && hdr.__ghttpheader){ for(const [k, v] of hdr.h) init.headers[k] = v.join(', '); }
+      try {
+        const resp = await fetch(urlStr, init);
+        const text = await resp.text();
+        const h2 = mkHeader();
+        if(resp.headers){ for(const [k, v] of resp.headers.entries()) h2.Add(k, v); }
+        return {StatusCode: resp.status, Status: resp.status + ' ' + (STATUSES[resp.status] || resp.statusText || ''), Header: h2, Body: mkBody(text), ContentLength: text.length};
+      } catch(e){ throw new GError('Get ' + JSON.stringify(urlStr) + ': ' + (e && e.message || e)); }
+    };
+    const doReq = (method, urlStr, bodySrc, hdr) => virtualDispatch(method, urlStr, bodySrc, hdr).then((v) => v || realFetch(method, urlStr, bodySrc, hdr));
+
+    N('Get', async (a) => { try { return new GTuple([await doReq('GET', String(a[0]), null, null), null]); } catch(e){ return new GTuple([null, e]); } });
+    N('Head', async (a) => { try { return new GTuple([await doReq('HEAD', String(a[0]), null, null), null]); } catch(e){ return new GTuple([null, e]); } });
+    N('Post', async (a) => { try { return new GTuple([await doReq('POST', String(a[0]), String(a[1]), a[2]), null]); } catch(e){ return new GTuple([null, e]); } });
+    N('PostForm', async (a) => { const h2 = mkHeader(); h2.Set('Content-Type', 'application/x-www-form-urlencoded'); try { return new GTuple([await doReq('POST', String(a[0]), 'application/x-www-form-urlencoded', h2), null]); } catch(e){ return new GTuple([null, e]); } });
+    N('NewRequest', (a) => {
+      const req = mkReq(String(a[0]), String(a[1]), a[2], null);
+      return new GTuple([req, null]);
+    });
+
+    /* Client: http.DefaultClient / &http.Client{...} */
+    const mkClient = () => ({__ghttpclient: true, Timeout: 0,
+      async Do(req){ try { return new GTuple([await doReq(req.Method, 'http://' + (req.Host || 'localhost') + req.URL.Path + (req.URL.RawQuery ? '?' + req.URL.RawQuery : ''), req.Body, req.Header), null]); } catch(e){ return new GTuple([null, e]); } },
+      async Get(url){ try { return new GTuple([await doReq('GET', String(url), null, null), null]); } catch(e){ return new GTuple([null, e]); } },
+      async Post(url, ct, body){ try { return new GTuple([await doReq('POST', String(url), body, null), null]); } catch(e){ return new GTuple([null, e]); } },
+    });
+    m.ns.set('DefaultClient', mkClient());
+    m.ns.set('Client', GNative('Client', () => mkClient()));
+
+    /* 服务端: HandleFunc/Handle/ListenAndServe(非阻塞模拟)/ServeMux/Server */
+    N('HandleFunc', (a) => { routes.push({pattern: String(a[0]), fn: a[1]}); return null; });
+    N('Handle', (a) => { routes.push({pattern: String(a[0]), fn: a[1]}); return null; });
+    N('ListenAndServe', async () => null);
+    N('ListenAndServeTLS', async () => null);
+    N('NewServeMux', () => ({__ghttpservemux: true,
+      Handle(p, f){ routes.push({pattern: String(p), fn: f}); return null; },
+      HandleFunc(p, f){ routes.push({pattern: String(p), fn: f}); return null; },
+    }));
+    m.ns.set('Server', GNative('Server', () => ({__ghttpserver: true, Addr: '', Handler: null,
+      async ListenAndServe(){ return null; },
+      async ListenAndServeTLS(){ return null; },
+      async Serve(){ return null; },
+    })));
+    return m;
+  });

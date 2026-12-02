@@ -1,0 +1,1 @@
+fn main() { println!("{} {} {}", fibonacci(10), recursive_fibonacci(15), classical_fibonacci(20)); println!("{} {}", logarithmic_fibonacci(30), memoized_fibonacci(40)); }
