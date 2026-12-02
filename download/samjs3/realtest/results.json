@@ -45,7 +45,7 @@
     {
       "file": "fibonacci.py",
       "ok": true,
-      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 999.9275 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 17.0510 s\nfib_matrix_np runtime: 0.0000 µs\n",
+      "out": "fib_iterative_yield runtime: 999.9275 µs\nfib_iterative runtime: 0.0000 µs\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 2.0001 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 16.9270 s\nfib_matrix_np runtime: 999.9275 µs\n",
       "error": "",
       "kind": ""
     },

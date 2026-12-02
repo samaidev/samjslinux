@@ -1539,7 +1539,10 @@ class GoInterp {
       }
     }
     if(ready.length){
-      const pick = ready[Math.floor(Math.random() * ready.length)];
+      // Go 语义: 有任何可通信 case 就绪时绝不选 default (default 仅在零就绪时兜底)
+      const real = ready.filter((p2) => p2.kind !== 'default');
+      const pool = real.length ? real : ready;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
       await this.execSelectCase(pick, env);
       return;
     }
