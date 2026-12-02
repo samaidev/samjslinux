@@ -9,7 +9,21 @@
 | --- | --- | --- | --- | --- |
 | Python | 35/35 | pip/torch **33/33** | **26/26** | 12 个新标准库模块垫片 + import 系统 + pip 虚拟包管理 + mini-torch(autograd) |
 | C++ | 27/27 | — | **12/16** | list/array/RNG/std 异常类/迭代器语义; 4 个已知缺口见文末 |
-| Go | 27/27 | — | **24/26** | 虚拟时钟调度器 + select 阻塞注册 resolver 根因修复 + main 返回即退出语义 + 真阻塞 Mutex + sync/atomic + math/rand + 裸 for range + wg.Go; gobyexample 并发语料 12/14 绿 |
+| Go | 27/27 | stdlib **37/37** | **24/26** | 标准库 13→19 包 + 引擎修复(or 解析/sort 索引语义/%w 错误链) + regexp/bufio/json 等 |
+
+## 本轮新增: Go 标准库扩展
+
+### 包扩容 (13 → 19)
+- **新增 6 包**: `regexp`(RE2 常用子集: MustCompile/Compile/MatchString/FindString/FindAllString/FindStringSubmatch/ReplaceAllString($1)/Split/QuoteMeta)、`bufio`(Scanner 逐行/ScanWords + Reader.ReadString)、`io/ioutil`(内存 FS ReadFile/WriteFile/ReadDir, 多返回值语义)、`unicode/utf8`(RuneCountInString/RuneLen/DecodeRuneInString)、`math/bits`(OnesCount/TrailingZeros/Len 全宽度族)、`encoding/json`(Marshal/MarshalIndent/Unmarshal — 结构体字段填充、GMap/切片互转、错误返回)
+- **扩容 8 包**: fmt(%w 错误包装 + Fprintln/Fprint 到 stdout/Buffer/Builder)、strings(TrimPrefix/Suffix/Left/Right/Cut/LastIndex/ContainsAny/Map/NewReplacer/Builder 方法族)、strconv(FormatBool/ParseUint/Unquote/CanBackquote)、math(Atan2/双曲族/Signbit/Copysign/Exp2/Dim/Modf/Int 边界常量)、sort(Sort/IsSorted/SliceStable/SearchStrings/Float64s/*AreSorted)、errors(Unwrap + Is 沿 %w 包装链)、time(真 ParseDuration 多段解析/Unix 构造/UnixNano/Add/Sub)、bytes(Equal/Index/Join/Repeat/TrimSpace/ToUpper/NewReader)、os(Setenv/Hostname/Getpid)、unicode(IsSpace/IsPunct/IsControl/IsGraphic)
+
+### 为支撑标准库修复的引擎 bug (3 个根因)
+1. **`||` 运算符全场景解析失败**: `parseExpr(){ return parseBinary(1); }` 从 level 1 起步, BIN_LEVELS[0] = ['||'] 永不可达 — `||` 在赋值/条件/调用参数全部语法错误(此前真实仓语料恰好未覆盖该形式); 一行修复
+2. **sort.Slice 从未真正排序**: less 闭包按 Go 语义收**索引** (i, j), 旧实现传元素值 → 闭包内 `xs[i].K` 取 undefined; Slice/SliceStable/SliceIsSorted 全部改为索引语义比较器
+3. **多返回值数组包装**: `new GTuple([bytes, err])` 构造器只收一个参数, bytes 数组本身被当成返回元组(第二个 err 丢弃) — json.Marshal/ioutil.ReadFile 的 (data, err) 全部错位
+
+### Go 标准库测试 (test_go_stdlib.js, 37/37)
+strings 6 + strconv 2 + math 1 + sort 3 + fmt 2 + time 2 + bytes 2 + os 1 + unicode 1 + regexp 4(含 MustCompile panic/recover) + bufio 4 + io/ioutil 2 + utf8 1 + bits 1 + json 5(struct Marshal/Indent/Unmarshal 到 map/填充 struct/非法输入)
 
 ## 本轮新增: import 系统 + pip 虚拟包管理 + mini-torch
 
@@ -61,12 +75,13 @@
 - C++: breadth_first_search.cpp(graph::Graph<int> 模板类实例化)、heap_sort.cpp / pancake_sort.cpp(运行时终止, 待定位)、kruskal.cpp(模板实参 N 解析)
 - Go: gbe_mutexes(互斥竞争场景死锁判定待细化)、gbe_stateful-goroutines(1000 goroutine 压测 nil 解引用)
 - Python: 相对导入(`from . import x`)未支持; select 单测存在跨用例偶发抖动(独立进程单跑恒绿)
+- Go 标准库: container/heap(命名切片类型的接口方法分派)、regexp 贪婪边界与 RE2 全特性、json struct tag 未支持、io 仅内存 FS
 
 ## 复现方式
 
 - 单元回归: `node download/samjs3/test_py.js` / `test_cpp.js` / `test_go.js`(三引擎 35/27/27)
-- 专项测试: `node download/samjs3/test_pip_torch.js`(import 7 + pip 6 + torch 13 + numpy 4 + pandas 3 = 33/33)
+- 专项测试: `node download/samjs3/test_pip_torch.js`(import 7 + pip 6 + torch 13 + numpy 4 + pandas 3 = 33/33); `node download/samjs3/test_go_stdlib.js`(37/37)
 - 真实仓压测: 语料重建 `bash scripts/fetch_realcode.sh`(71 文件清单) → `node download/samjs3/real_probe.js`(29 主文件 + 驱动捆绑)
 - 原始语料: /tmp/realcode/{py,cpp,go}/(临时目录), Go 驱动: download/samjs3/go_drivers/
 - 页面构建: `node download/samjs3/assemble.js` → index.html
-- 包源码: scripts/py_pkg/{torch,numpy,pandas}.py(嵌入 py.js, 改后重跑 scripts/py_patch8_import.js)
+- 包源码: scripts/py_pkg/{torch,numpy,pandas}.py(嵌入 py.js, 改后重跑 scripts/py_patch8_import.js); Go 标准库: scripts/go_patch9*.js 系列
