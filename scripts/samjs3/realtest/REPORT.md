@@ -1,17 +1,40 @@
 # SamJS v3 真实公开仓压测报告
 
 **测试对象**: 自研三引擎 (Python / Go / C++ 解释器, 零依赖纯 JS)
-**测试语料**: GitHub 最著名的开源算法仓 **TheAlgorithms**(Python / C-Plus-Plus / Go)的 **29 个真实源码文件**, 原样拉取 raw.githubusercontent.com, 未做任何人工简化。
+**测试语料**: GitHub 最著名的开源算法仓 **TheAlgorithms**(Python / C-Plus-Plus / Go) + **gobyexample** 并发系列, 共 **71 个真实源码文件**, 原样拉取 raw.githubusercontent.com, 未做任何人工简化。
 
 ## 总体结果
 
-| 引擎 | 单元测试 | 真实文件 | 说明 |
-| --- | --- | --- | --- |
-| Python | 35/35 | **26/26** | 12 个新标准库模块垫片 + f-string 调试语法 / bool 算术 / timeit kwargs 修复 |
-| C++ | 27/27 | **12/16** | list/array/RNG/std 异常类/迭代器语义; 4 个已知缺口见文末 |
-| Go | 27/27 | **24/26** | 虚拟时钟调度器 + select 阻塞注册 resolver 根因修复 + main 返回即退出语义 + 真阻塞 Mutex + sync/atomic + math/rand + 裸 for range + wg.Go; gobyexample 并发语料 12/14 绿 |
+| 引擎 | 单元测试 | 专项测试 | 真实文件 | 说明 |
+| --- | --- | --- | --- | --- |
+| Python | 35/35 | pip/torch **33/33** | **26/26** | 12 个新标准库模块垫片 + import 系统 + pip 虚拟包管理 + mini-torch(autograd) |
+| C++ | 27/27 | — | **12/16** | list/array/RNG/std 异常类/迭代器语义; 4 个已知缺口见文末 |
+| Go | 27/27 | — | **24/26** | 虚拟时钟调度器 + select 阻塞注册 resolver 根因修复 + main 返回即退出语义 + 真阻塞 Mutex + sync/atomic + math/rand + 裸 for range + wg.Go; gobyexample 并发语料 12/14 绿 |
 
-## 本轮新增引擎能力
+## 本轮新增: import 系统 + pip 虚拟包管理 + mini-torch
+
+### import 系统 (四级解析链)
+- **解析顺序**: 已安装 pip 包 → 内置模块 → 用户模块(虚拟 FS: `run({fs})` + `Py.loadModule`) → 已加载父模块命名空间中的子模块
+- **语义补齐**: `import a.b` 裸导入绑定根包 a / `import a.b as c` 绑定子模块 c(Python 语义, 此前绑定错误); `from x import *` 过滤下划线名; 模块缓存单次执行(`sys.modules` 语义); 内置模块不可被用户文件遮蔽; ImportError 区分"可 pip 安装"(给出 pip install 提示)与内置清单
+- **用户模块**: 支持扁平(`utils.py`)与包目录(`pkg/__init__.py` + `pkg/mod.py`)两种布局, 点分导入自动挂载子模块到父包命名空间
+
+### pip 虚拟包管理 (SamJS Virtual Package Index)
+- **pip 模块**: `pip.install / uninstall / list / show / search / freeze` — 输出仿真真实 pip(Collecting/Downloading/Installing/Successfully installed)
+- **虚拟包源**: numpy 1.26.0-mini / pandas 2.2.0-mini / torch 2.5.0-mini, 全部纯 Python 自研实现(零依赖); 安装状态跨 run 持久(浏览器 localStorage / Node 全局)
+- **UI 魔法**: 控制台 `!pip install torch` / `!pip list` 直达(也支持 `%pip`), 等价 `import pip; pip.install(...)`
+
+### mini-torch (纯 Python 自研, ~700 行, 含 autograd)
+- **Tensor**: flat data + shape + strides 的 N 维张量; 广播(_map2/_unb 通用双操作数广播与梯度归约); `+ - * / ** @` 运算符全重载; tensor/zeros/ones/randn(Box-Muller)/arange/manual_seed
+- **autograd**: 反向计算图(_children/_backward 闭包 + 拓扑排序 + 梯度累加), 支持标量/广播/matmul/relu/exp/log/sqrt/tanh/sigmoid/sum/mean/transpose/reshape 全链求导; `no_grad()` 上下文与 `detach()`; 数值梯度检查(有限差分)相对误差 < 0.05 全通过
+- **nn**: Module(参数树)/Linear(W 转置语义)/ReLU/Tanh/Sigmoid/Sequential(*mods)/MSELoss; **optim**: SGD/Adam(带 bias correction)
+- **端到端验证**: XOR 训练(2→8→1 MLP, Adam lr=0.05, 800 epoch)损失收敛至 0.000 且 4 样本预测全对; SGD/Adam 二次函数收敛; 全程确定性(manual_seed)
+
+### 为支撑上述能力修复的引擎 bug (3 个根因)
+1. **默认参数索引偏移**: `defIdx` 的 reduce 把"排在当前参数之后"的带默认值形参也计入 — `def __init__(self, ..., children=(), bwd=None)` 中 children 绑到 bwd 的默认值 None(此前多默认值函数全部错位)
+2. **异常层级匹配失效**: `except Exception` 接不住 `ModuleNotFoundError` — `excIsSub` 闭包引用的 PARENT_OF 在多套引擎引导副本下状态不一致, 改为直接读 `globalThis.__pyExcParents`(带环保护)
+3. **`@` 运算符缺失**: `x @ w` 在行中被当作装饰器上下文静默吞掉 — 解析器补 parseMm 层级(紧度介于 * 与一元之间) + binop 分发 `__matmul__`/`__rmatmul__`
+
+## 引擎能力(历轮)
 
 ### Python (12 个新标准库模块 + 6 项引擎修复)
 - **新模块**: bisect / operator / copy / enum / dataclasses(轻量 make_dataclass) / contextlib(suppress 等) / types(SimpleNamespace) / io(StringIO/BytesIO) / warnings / traceback / queue(Queue/LifoQueue/PriorityQueue) / abc(abstractmethod/ABC)
@@ -37,4 +60,13 @@
 ## 已知缺口
 - C++: breadth_first_search.cpp(graph::Graph<int> 模板类实例化)、heap_sort.cpp / pancake_sort.cpp(运行时终止, 待定位)、kruskal.cpp(模板实参 N 解析)
 - Go: gbe_mutexes(互斥竞争场景死锁判定待细化)、gbe_stateful-goroutines(1000 goroutine 压测 nil 解引用)
-- select 单测存在跨用例偶发抖动(独立进程单跑恒绿)
+- Python: 相对导入(`from . import x`)未支持; select 单测存在跨用例偶发抖动(独立进程单跑恒绿)
+
+## 复现方式
+
+- 单元回归: `node download/samjs3/test_py.js` / `test_cpp.js` / `test_go.js`(三引擎 35/27/27)
+- 专项测试: `node download/samjs3/test_pip_torch.js`(import 7 + pip 6 + torch 13 + numpy 4 + pandas 3 = 33/33)
+- 真实仓压测: 语料重建 `bash scripts/fetch_realcode.sh`(71 文件清单) → `node download/samjs3/real_probe.js`(29 主文件 + 驱动捆绑)
+- 原始语料: /tmp/realcode/{py,cpp,go}/(临时目录), Go 驱动: download/samjs3/go_drivers/
+- 页面构建: `node download/samjs3/assemble.js` → index.html
+- 包源码: scripts/py_pkg/{torch,numpy,pandas}.py(嵌入 py.js, 改后重跑 scripts/py_patch8_import.js)

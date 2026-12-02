@@ -91,6 +91,21 @@ inputEl.addEventListener('keydown', (e) => {
     const v = inputEl.value.trim();
     if(!v) return;
     if(v === 'clear' || v === '清屏'){ outEl.textContent = ''; inputEl.value = ''; return; }
+    if(/^!pip\b/.test(v) || /^%pip\b/.test(v)){
+      const parts = v.replace(/^(!|%|%%)\s*pip\s*/i, '').split(/\s+/).filter(Boolean);
+      const cmd = (parts[0] || '').toLowerCase();
+      const names = parts.slice(1).map((x) => "'" + x.replace(/'/g, '') + "'").join(', ');
+      let py;
+      if(cmd === 'install' && names) py = 'import pip\npip.install(' + names + ')';
+      else if(cmd === 'uninstall' && names) py = 'import pip\npip.uninstall(' + names + ')';
+      else if(cmd === 'show' && names) py = 'import pip\nprint(pip.show(' + names + '))';
+      else if(cmd === 'list' || cmd === 'freeze') py = 'import pip\nprint(pip.list())';
+      else if(cmd === 'search') py = 'import pip\nprint(pip.search())';
+      else py = "import pip\nprint('SamJS pip 用法: !pip install <包> | !pip list | !pip show <包> | !pip search | !pip uninstall <包>')\nprint(pip.search())";
+      run(py, 'py');
+      inputEl.value = '';
+      return;
+    }
     history.push(v);
     histIdx = history.length;
     run(v);
