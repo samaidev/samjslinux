@@ -1236,17 +1236,27 @@ function pyToNum(v){
 }
 
 /* ---------------- 环境 ---------------- */
+const PY_DUNDER = {'+': '__add__', '-': '__sub__', '*': '__mul__', '/': '__truediv__', '//': '__floordiv__', '%': '__mod__', '**': '__pow__', '&': '__and__', '|': '__or__', '^': '__xor__', '<<': '__lshift__', '>>': '__rshift__', '@': '__matmul__'};
+const PY_RDUNDER = {'+': '__radd__', '-': '__rsub__', '*': '__rmul__', '/': '__rtruediv__', '//': '__rfloordiv__', '%': '__rmod__', '**': '__rpow__', '@': '__rmatmul__'};
 class Env {
   constructor(parent){ this.v = new Map(); this.parent = parent; this.globals = null; this.nonlocals = null; }
   hasLocal(n){ return this.v.has(n); }
   has(n){ let e = this; while(e){ if(e.v.has(n)) return true; e = e.parent; } return false; }
   get(n){
     let e = this;
-    while(e){ if(e.v.has(n)) return e.v.get(n); e = e.parent; }
+    while(e){
+      const c = e.v.get(n);
+      if(c !== undefined || e.v.has(n)) return c;
+      e = e.parent;
+    }
     throw new PyErr('NameError', "name '" + n + "' is not defined");
   }
   setLocal(n, v){ this.v.set(n, v); }
   setGlobalAware(n, val, modEnv){
+    if(this.globals === null && this.nonlocals === null){
+      this.v.set(n, val);
+      return;
+    }
     if(this.globals && this.globals.has(n)){
       modEnv.setDeep(n, val); return;
     }
@@ -2062,18 +2072,44 @@ class Interp {
   }
 
   binop(op, a, b, line){
+    // 数值快路径: 双数字直接算 (bool 先归一, 语义与下方通用分支逐一对齐)
+    {
+      let na = a, nb = b;
+      if(typeof na === 'boolean') na = na ? 1 : 0;
+      if(typeof nb === 'boolean') nb = nb ? 1 : 0;
+      if(typeof na === 'number' && typeof nb === 'number'){
+        switch(op){
+          case '+': return na + nb;
+          case '-': return na - nb;
+          case '*': return na * nb;
+          case '/':
+            if(nb === 0) throw new PyErr('ZeroDivisionError', 'division by zero');
+            return na / nb;
+          case '//':
+            if(nb === 0) throw new PyErr('ZeroDivisionError', 'integer division or modulo by zero');
+            return Math.floor(na / nb);
+          case '%':
+            if(nb === 0) throw new PyErr('ZeroDivisionError', 'integer division or modulo by zero');
+            return ((na % nb) + nb) % nb;
+          case '**': return Math.pow(na, nb);
+          case '&': return na & nb;
+          case '|': return na | nb;
+          case '^': return na ^ nb;
+          case '<<': return na << nb;
+          case '>>': return na >> nb;
+        }
+      }
+    }
     // 自定义实例的运算符
     if(a && a.__pyinst){
-      const names = {'+': '__add__', '-': '__sub__', '*': '__mul__', '/': '__truediv__', '//': '__floordiv__', '%': '__mod__', '**': '__pow__', '&': '__and__', '|': '__or__', '^': '__xor__', '<<': '__lshift__', '>>': '__rshift__', '@': '__matmul__'};
-      const nm = names[op];
+      const nm = PY_DUNDER[op];
       if(nm){
         const f = lookupClass(a.cls, nm);
         if(f) return callValue(bindMethod(a, f), [b], {}, line);
       }
     }
     if(b && b.__pyinst){
-      const rnames = {'+': '__radd__', '-': '__rsub__', '*': '__rmul__', '/': '__rtruediv__', '//': '__rfloordiv__', '%': '__rmod__', '**': '__rpow__', '@': '__rmatmul__'};
-      const nm = rnames[op];
+      const nm = PY_RDUNDER[op];
       if(nm){
         const f = lookupClass(b.cls, nm);
         if(f) return callValue(bindMethod(b, f), [a], {}, line);
@@ -6019,11 +6055,55 @@ function hashGKey(v){
   if(typeof v === 'string') return 's:' + v;
   return 'o:' + (v.__id || (v.__id = ++GMap.idSeq));
 }
+/* ===== 性能: 同步快速路径基建 ===== */
+const GSLOW = {__gslow: true};   // 同步求值失败哨兵
+function gSyncable(e){
+  switch(e.t){
+    case 'int': case 'float': case 'str': case 'char': case 'tuple': case 'ident': case 'blank': return true;
+    case 'bin': return gSyncable(e.l) && gSyncable(e.r);
+    case 'un': return e.op !== '<-' && e.op !== '++' && e.op !== '--' && gSyncable(e.e);
+    case 'sel': return gSyncable(e.x);
+    case 'index': return gSyncable(e.x) && gSyncable(e.i);
+    case 'slice': return gSyncable(e.x) && (!e.low || gSyncable(e.low)) && (!e.high || gSyncable(e.high));
+    case 'typeassert': return gSyncable(e.x);
+    case 'func lit': return true;
+    case 'complit':
+      if(e.typeExpr.t !== 'slice' && e.typeExpr.t !== 'array' && e.typeExpr.t !== 'map' && e.typeExpr.t !== 'struct') return false;
+      return e.items.every((it) => (!it.keyExpr || gSyncable(it.keyExpr)) && gSyncable(it.v));
+    default: return false;
+  }
+}
+function gStmtSyncable(st){
+  switch(st.t){
+    case 'empty': case 'break': case 'continue': return true;
+    case 'expr': return (Array.isArray(st.e) ? st.e : [st.e]).every(gSyncable);
+    case 'assign':
+      /* 与 exS 严格同形: 仅 [1-2 index-double] 与 [1-1 非chan] */
+      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index') return gSyncable(st.rhs[0].x) && gSyncable(st.rhs[0].i);
+      if(st.rhs.length === 1 && st.lhs.length === 1) return !(st.rhs[0].t === 'un' && st.rhs[0].op === '<-') && gSyncable(st.rhs[0]) && gSyncable(st.lhs[0]);
+      return false;
+    case 'shortvar':
+      if(st.rhs.length === 1 && st.rhs[0].t === 'un' && st.rhs[0].op === '<-') return false;
+      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index') return gSyncable(st.rhs[0].x) && gSyncable(st.rhs[0].i);
+      if(st.rhs.length === 1 && st.lhs.length === 1) return gSyncable(st.rhs[0]);
+      return false;
+    case 'if': return (!st.init || gStmtSyncable(st.init)) && gSyncable(st.cond) && st.then.every(gStmtSyncable) && (!st.els || st.els.every(gStmtSyncable));
+    case 'for':
+      if(st.cond === null && st.body.length === 0) return false;   // 死循环留给异步路径 (看门狗可观测)
+      return (!st.init || gStmtSyncable(st.init)) && (st.cond === null || gSyncable(st.cond)) && (!st.post || gStmtSyncable(st.post)) && st.body.every(gStmtSyncable);
+    case 'block': return st.body.every(gStmtSyncable);
+    case 'return': return false;   // throw 穿越 async 边界代价高于收益, 留异步
+    default: return false;
+  }
+}
+globalThis.__gSyncSlow = GSLOW;
+globalThis.__gSyncableFn = gSyncable;
+globalThis.__gStmtSyncableFn = gStmtSyncable;
 class GEnv {
   constructor(parent){ this.v = new Map(); this.parent = parent; }
   cell(n, create){
     let e = this;
-    while(e){ if(e.v.has(n)) return e.v.get(n); e = e.parent; }
+    while(e){ const c = e.v.get(n); if(c !== undefined) return c; e = e.parent; }
     if(create){ const c = new Cell(undefined); this.v.set(n, c); return c; }
     return null;
   }
@@ -6258,7 +6338,182 @@ class GoInterp {
   }
 
   /* ---------- 语句 ---------- */
-  async exec(st, env){
+  exec(st, env){
+    if(st.__sy === undefined) st.__sy = gStmtSyncable(st);
+    if(st.__sy === true){
+      const v = this.exS(st, env);
+      if(v !== GSLOW) return v;
+      throw new GPanic(null, '内部错误: 同步语句意外回退 (' + st.t + ')');
+    }
+    return this.execA(st, env);
+  }
+  exBlockS(body, env){
+    for(const s of body) this.exS(s, env);
+  }
+  /* 同步赋值目标解析: 镜像 assignTo 的同步子集 */
+  assignToS(lhs, val, env){
+    if(lhs.t === 'ident'){
+      const c = env.cell(lhs.name, true);
+      c.v = val;
+      return;
+    }
+    if(lhs.t === 'blank') return;
+    if(lhs.t === 'index'){
+      const obj = this.evS(lhs.x, env);
+      if(obj === GSLOW) return GSLOW;
+      const idx = this.evS(lhs.i, env);
+      if(idx === GSLOW) return GSLOW;
+      if(Array.isArray(obj)) obj[typeof idx === 'number' ? idx : parseInt(idx)] = val;
+      else if(obj && obj.__gmap) obj.m.set(hashGKey(idx), [idx, val]);
+      else if(typeof obj === 'string') throw new GPanic(null, '无法修改字符串内容');
+      return;
+    }
+    if(lhs.t === 'sel'){
+      const raw = this.evS(lhs.x, env);
+      if(raw === GSLOW) return GSLOW;
+      const obj = raw && raw.__ptr ? raw.cell.v : raw;
+      if(obj && obj.__struct){
+        if(obj.f.has(lhs.name)) obj.f.get(lhs.name).v = val;
+        else obj.f.set(lhs.name, new Cell(val));
+        return;
+      }
+      throw new GPanic(null, '无法设置字段 ' + lhs.name);
+    }
+    if(lhs.t === 'un' && lhs.op === '*'){
+      const p = this.evS(lhs.e, env);
+      if(p === GSLOW) return GSLOW;
+      if(p && p.__ptr){ p.cell.v = val; return; }
+      throw new GPanic(null, 'runtime error: invalid memory address or nil pointer dereference');
+    }
+    throw new GPanic(null, '无法赋值到该表达式');
+  }
+  /* 同步语句执行器: 仅被静态判定的语句调用 (整棵子树可同步, 不回退) */
+  exS(st, env){
+    switch(st.t){
+      case 'empty': return;
+      case 'block': {
+        const be = new GEnv(env);
+        this.exBlockS(st.body, be);
+        return;
+      }
+      case 'expr': {
+        const items = Array.isArray(st.e) ? st.e : [st.e];
+        for(const e of items){
+          const v = this.evS(e, env);
+          if(v === GSLOW) return GSLOW;
+        }
+        return;
+      }
+      case 'incdec': {
+        const cur = this.evS(st.e, env);
+        if(cur === GSLOW) return GSLOW;
+        const r = this.assignToS(st.e, cur + (st.op === '++' ? 1 : -1), env);
+        return r === undefined ? undefined : GSLOW;
+      }
+      case 'assign': {
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = this.evS(st.rhs[0].x, env);
+          if(mobj === GSLOW) return GSLOW;
+          if(mobj && mobj.__gmap){
+            const mkey = this.evS(st.rhs[0].i, env);
+            if(mkey === GSLOW) return GSLOW;
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            const r1 = this.assignToS(st.lhs[0], mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), env);
+            if(r1 === GSLOW) return GSLOW;
+            const r2 = this.assignToS(st.lhs[1], mhas, env);
+            return r2 === undefined ? undefined : GSLOW;
+          }
+          return GSLOW;
+        }
+        if(st.rhs.length === 1 && st.lhs.length === 1){
+          if(st.op === '='){
+            const v = this.evS(st.rhs[0], env);
+            if(v === GSLOW) return GSLOW;
+            return this.assignToS(st.lhs[0], v, env) === undefined ? undefined : GSLOW;
+          }
+          const op = st.op.slice(0, -1);
+          const cur = this.evS(st.lhs[0], env);
+          if(cur === GSLOW) return GSLOW;
+          const rv = this.evS(st.rhs[0], env);
+          if(rv === GSLOW) return GSLOW;
+          return this.assignToS(st.lhs[0], this.binop(op, cur, rv), env) === undefined ? undefined : GSLOW;
+        }
+        return GSLOW;
+      }
+      case 'shortvar': {
+        if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
+          const mobj = this.evS(st.rhs[0].x, env);
+          if(mobj === GSLOW) return GSLOW;
+          if(mobj && mobj.__gmap){
+            const mkey = this.evS(st.rhs[0].i, env);
+            if(mkey === GSLOW) return GSLOW;
+            const mh = hashGKey(mkey);
+            const mhas = mobj.m.has(mh);
+            this.bindNames(st.lhs, [mhas ? mobj.m.get(mh)[1] : (mobj.valType ? this.zeroValue(mobj.valType) : null), mhas], env);
+            return;
+          }
+          return GSLOW;
+        }
+        if(st.rhs.length === 1 && st.lhs.length === 1){
+          const v = this.evS(st.rhs[0], env);
+          if(v === GSLOW) return GSLOW;
+          const nm = this.lhsName(st.lhs[0]);
+          if(nm === '_') return;
+          env.declare(nm, v);
+          return;
+        }
+        return GSLOW;
+      }
+      case 'if': {
+        const ie = st.init ? new GEnv(env) : env;
+        if(st.init) this.exS(st.init, ie);
+        const c = this.evS(st.cond, ie);
+        if(c === GSLOW) return GSLOW;
+        if(this.truthy(c)) this.exBlockS(st.then, ie);
+        else if(st.els) this.exBlockS(st.els, ie);
+        return;
+      }
+      case 'for': {
+        const fe = new GEnv(env);
+        if(st.init) this.exS(st.init, fe);
+        while(st.cond === null || this.truthy(this.evS(st.cond, fe))){
+          try {
+            this.exBlockS(st.body, fe);
+            if(st.post) this.exS(st.post, fe);
+          } catch(e){
+            if(e instanceof GBreak) break;
+            if(e instanceof GContinue) continue;
+            throw e;
+          }
+        }
+        return;
+      }
+      case 'return': {
+        const vals = [];
+        if(st.exprs.length){
+          if(st.exprs.length === 1){
+            const v = this.evS(st.exprs[0], env);
+            if(v === GSLOW) return GSLOW;
+            const parts = v && v.__gtuple ? v.a : null;
+            if(parts) vals.push(...parts);
+            else vals.push(v);
+          } else {
+            for(const e of st.exprs){
+              const v = this.evS(e, env);
+              if(v === GSLOW) return GSLOW;
+              vals.push(v);
+            }
+          }
+        }
+        throw new GReturn(vals);
+      }
+      case 'break': throw new GBreak();
+      case 'continue': throw new GContinue();
+      default: return GSLOW;
+    }
+  }
+  async execA(st, env){
     this._ticks = (this._ticks || 0) + 1;
     switch(st.t){
       case 'empty': return;
@@ -6752,6 +7007,14 @@ class GoInterp {
     return false;
   }
   binop(op, a, b){
+    if(typeof a === 'number' && typeof b === 'number'){
+      switch(op){
+        case '+': return a + b;
+        case '-': return a - b;
+        case '*': return a * b;
+        case '%': return b === 0 ? null : a % b;
+      }
+    }
     if(op === '+'){
       if(typeof a === 'string' && typeof b === 'string') return a + b;
       if(typeof a === 'number' && typeof b === 'number') return a + b;
@@ -6980,6 +7243,9 @@ globalThis.__goValues = {GStruct, GChan, GPtr, GFuncVal, GError, Cell, GMap, GTu
 'use strict';
 (function(){
 const GoInterp = globalThis.__goInterp;
+const GSLOW = globalThis.__gSyncSlow;
+const gSyncable = globalThis.__gSyncableFn;
+const gStmtSyncable = globalThis.__gStmtSyncableFn;
 const {GStruct, GChan, GPtr, GFuncVal, GError, Cell, GMap, GTypeDecl, GTuple, GTYPES_STR, GEnv, GReturn, hashGKey, GNameError} = globalThis.__goValues;
 const GLexErr = globalThis.__goLexErr;
 const GPanic = globalThis.__goPanicCls;
@@ -6993,7 +7259,231 @@ function ptrGet(p){ const c = p.cell; return c.get ? c.get() : c.v; }
 function ptrSet(p, v){ const c = p.cell; if(c.set) c.set(v); else c.v = v; }
 function makeCell(getter, setter){ return {get: getter, set: setter}; }
 
-GoInterp.prototype.eval = async function(e, env){
+GoInterp.prototype.eval = function(e, env){
+  if(e.__sy !== false){
+    const v = this.evS(e, env);
+    if(v !== GSLOW){ e.__sy = true; return v; }
+    e.__sy = false;
+  }
+  return this.evalA(e, env);
+};
+/* 同步表达式求值器: 镜像 evalA 语义 (无调用/无阻塞/无副作用); 不支持的形态返回 GSLOW */
+GoInterp.prototype.evS = function(e, env){
+  switch(e.t){
+    case 'int': case 'float': return e.v;
+    case 'str': return e.v;
+    case 'char': return e.v.charCodeAt ? e.v.charCodeAt(0) : e.v;
+    case 'ident': {
+      if(e.name === 'nil') return null;
+      if(e.name === 'true') return true;
+      if(e.name === 'false') return false;
+      const c = env.cell(e.name);
+      if(c) return c.v;
+      if(e.name === 'iota') return this.iotaVal || 0;
+      if(this.modules.has(e.name)) return this.modules.get(e.name);
+      { const e2 = new Error('undefined: ' + e.name); e2.__gnameerr = true; throw e2; }
+    }
+    case 'tuple': return e.items;
+    case 'bin': {
+      if(e.op === '&&'){
+        const l = this.evS(e.l, env);
+        if(l === GSLOW) return GSLOW;
+        if(!this.truthy(l)) return false;
+        const r = this.evS(e.r, env);
+        return r === GSLOW ? GSLOW : this.truthy(r);
+      }
+      if(e.op === '||'){
+        const l = this.evS(e.l, env);
+        if(l === GSLOW) return GSLOW;
+        if(this.truthy(l)) return true;
+        const r = this.evS(e.r, env);
+        return r === GSLOW ? GSLOW : this.truthy(r);
+      }
+      const l = this.evS(e.l, env);
+      if(l === GSLOW) return GSLOW;
+      const r = this.evS(e.r, env);
+      return r === GSLOW ? GSLOW : this.binop(e.op, l, r);
+    }
+    case 'un': {
+      if(e.op === '&'){
+        const x = e.e;
+        if(x.t === 'complit' || x.t === 'braceinit'){
+          const obj = this.evS(x, env);
+          if(obj === GSLOW) return GSLOW;
+          return new GPtr(new Cell(obj));
+        }
+        if(x.t === 'ident'){
+          const c = env.cell(x.name, true);
+          return new GPtr(c);
+        }
+        if(x.t === 'sel'){
+          const raw = this.evS(x.x, env);
+          if(raw === GSLOW) return GSLOW;
+          const obj = raw && raw.__ptr ? raw.cell.v : raw;
+          if(obj && obj.__struct){
+            if(!obj.f.has(x.name)) obj.f.set(x.name, new Cell(null));
+            return new GPtr(obj.f.get(x.name));
+          }
+        }
+        if(x.t === 'index'){
+          const arr = this.evS(x.x, env);
+          if(arr === GSLOW) return GSLOW;
+          const idx = this.evS(x.i, env);
+          if(idx === GSLOW) return GSLOW;
+          if(Array.isArray(arr)) return new GPtr(makeCell(() => arr[idx], (v) => { arr[idx] = v; }));
+        }
+        throw new GPanic(null, '无法取该表达式的地址');
+      }
+      if(e.op === '*'){
+        const p = this.evS(e.e, env);
+        if(p === GSLOW) return GSLOW;
+        if(p && p.__ptr) return ptrGet(p);
+        if(p === null || p === undefined) throw new GPanic(null, 'runtime error: invalid memory address or nil pointer dereference');
+        return p;
+      }
+      if(e.op === '<-') return GSLOW;
+      const v = this.evS(e.e, env);
+      if(v === GSLOW) return GSLOW;
+      if(e.op === '-') return -v;
+      if(e.op === '+') return v;
+      if(e.op === '!') return !this.truthy(v);
+      if(e.op === '^') return ~v;
+      return v;
+    }
+    case 'sel': {
+      const raw = this.evS(e.x, env);
+      if(raw === GSLOW) return GSLOW;
+      const obj = raw && raw.__ptr ? raw.cell.v : raw;
+      if(obj && obj.__struct){
+        if(obj.f.has(e.name)) return obj.f.get(e.name).v;
+        const ms = this.methods.get(obj.__struct);
+        if(ms && ms.has(e.name)){
+          const f = ms.get(e.name);
+          return {...f, recvVal: obj, name: e.name};
+        }
+        const def = this.types.get(obj.__struct);
+        if(def && def.t === 'struct'){
+          for(const fd of def.fields){
+            if(fd.embed && fd.embed === e.name){
+              const embedded = obj.f.get(e.name) ? obj.f.get(e.name).v : null;
+              if(embedded) return embedded;
+            }
+          }
+        }
+        throw new GPanic(null, obj.__struct + ' 没有字段或方法 ' + e.name);
+      }
+      if(obj && obj.__gomod){
+        if(!obj.ns.has(e.name)) throw new GNameError(obj.name + '.' + e.name);
+        return obj.ns.get(e.name);
+      }
+      if(obj && typeof obj === 'object' && typeof obj[e.name] !== 'function' && e.name in obj) return obj[e.name];
+      if(obj && obj.__gerr){
+        if(e.name === 'Error') return new GNative('Error', () => obj.msg);
+        return null;
+      }
+      if(obj && typeof obj === 'object' && typeof obj[e.name] === 'function'){
+        const target = obj;
+        return new GNative(e.name, (a) => target[e.name](...a));
+      }
+      if(obj && obj.__ptr) return GSLOW;
+      if(obj === null || obj === undefined) throw new GPanic(null, 'runtime error: invalid memory address or nil pointer dereference');
+      if(Array.isArray(obj) && e.name === 'len') return obj.length;
+      throw new GPanic(null, '类型 ' + this.gStr(obj) + ' 没有成员 ' + e.name);
+    }
+    case 'index': {
+      const obj = this.evS(e.x, env);
+      if(obj === GSLOW) return GSLOW;
+      const idx = this.evS(e.i, env);
+      if(idx === GSLOW) return GSLOW;
+      if(Array.isArray(obj)){
+        const i = typeof idx === 'number' ? idx : parseInt(idx);
+        if(i < 0 || i >= obj.length) throw new GPanic(null, 'runtime error: index out of range [' + i + '] with length ' + obj.length);
+        return obj[i];
+      }
+      if(typeof obj === 'string'){
+        const i = typeof idx === 'number' ? idx : parseInt(idx);
+        if(i < 0 || i >= obj.length) throw new GPanic(null, 'runtime error: index out of range [' + i + '] with length ' + obj.length);
+        return obj.charCodeAt(i);
+      }
+      if(obj && obj.__gmap){
+        const h = hashGKey(idx);
+        if(obj.m.has(h)) return obj.m.get(h)[1];
+        if(obj.valType) return this.zeroValue(obj.valType);
+        return null;
+      }
+      if(obj && obj.__ptr) return GSLOW;
+      throw new GPanic(null, '该类型不支持下标');
+    }
+    case 'slice': {
+      const obj = this.evS(e.x, env);
+      if(obj === GSLOW) return GSLOW;
+      const low = e.low ? this.evS(e.low, env) : 0;
+      if(low === GSLOW) return GSLOW;
+      const high = e.high ? this.evS(e.high, env) : (Array.isArray(obj) ? obj.length : obj.length);
+      if(high === GSLOW) return GSLOW;
+      if(Array.isArray(obj)){
+        if(low > high || high > obj.length) throw new GPanic(null, 'runtime error: slice bounds out of range [' + low + ':' + high + ']');
+        return obj.slice(low, high);
+      }
+      if(typeof obj === 'string') return obj.slice(low, high);
+      throw new GPanic(null, '该类型不支持切片');
+    }
+    case 'typeassert': {
+      const x = this.evS(e.x, env);
+      if(x === GSLOW) return GSLOW;
+      if(e.isTypeSwitch) return x;
+      if(this.typeMatches(x, e.type)) return x;
+      throw new GPanic(null, 'interface conversion: 类型断言失败');
+    }
+    case 'func lit':
+      return new GFuncVal({name: '<closure>', params: e.params, results: e.results, body: e.body, env, iv: this});
+    case 'complit': {
+      const ty = e.typeExpr;
+      if(ty.t === 'slice' || ty.t === 'array'){
+        const arr = [];
+        for(const item of e.items){
+          if(item.key !== undefined && item.keyExpr === undefined){
+            const idx = parseInt(item.key);
+            const v = this.evS(item.v, env);
+            if(v === GSLOW) return GSLOW;
+            arr[idx] = v;
+          } else {
+            const v = this.evS(item.v, env);
+            if(v === GSLOW) return GSLOW;
+            arr.push(v);
+          }
+        }
+        return arr;
+      }
+      if(ty.t === 'map'){
+        const m = new GMap();
+        m.valType = ty.v;
+        for(const item of e.items){
+          const k = item.keyExpr ? this.evS(item.keyExpr, env) : item.key;
+          if(k === GSLOW) return GSLOW;
+          const v = this.evS(item.v, env);
+          if(v === GSLOW) return GSLOW;
+          m.m.set(hashGKey(k), [k, v]);
+        }
+        return m;
+      }
+      if(ty.t === 'struct'){
+        const st = new GStruct('struct');
+        for(const item of e.items){
+          if(item.key !== undefined){
+            const v = this.evS(item.v, env);
+            if(v === GSLOW) return GSLOW;
+            st.f.set(item.key, new Cell(v));
+          }
+        }
+        return st;
+      }
+      return GSLOW;
+    }
+    default: return GSLOW;
+  }
+};
+GoInterp.prototype.evalA = async function(e, env){
   switch(e.t){
     case 'int': case 'float': return e.v;
     case 'str': return e.v;
@@ -9823,7 +10313,7 @@ class CppEnv {
   constructor(parent){ this.v = new Map(); this.dtors = []; this.parent = parent; }
   cell(n, create){
     let e = this;
-    while(e){ if(e.v.has(n)) return e.v.get(n); e = e.parent; }
+    while(e){ const c = e.v.get(n); if(c !== undefined) return c; e = e.parent; }
     if(create){ const c = new Cell(undefined); this.v.set(n, c); return c; }
     return null;
   }
@@ -9874,7 +10364,7 @@ class CppInterp {
     return tok;
   }
 
-  async runTop(src){
+   runTop(src){
     let prog;
     try { prog = parseCppRaw(src, new Set()); }
     catch(e){
@@ -9909,12 +10399,12 @@ class CppInterp {
           this.funcs.set(d.name, holder);
           this.globals.declare(d.name, holder);
         } else if(d.t === 'globalvar'){
-          await this.exec(d.decl, this.globals, true);
+          this.exec(d.decl, this.globals, true);
         }
       }
       const main = this.funcs.get('main');
       if(!main) return {ok: false, code: 1, error: 'main.cpp: undefined reference to main\n'};
-      try { await this.callFunc(main, []); }
+      try { this.callFunc(main, []); }
       catch(e){
         if(e && e.__throw){
           const vd = typeof e.v === 'string' ? ' (' + e.v + ')' : '';
@@ -10076,7 +10566,7 @@ class CppInterp {
       info = info.base ? this.findClass(info.base) : null;
     }
   }
-  async runCtor(obj, ctor, args, env){
+   runCtor(obj, ctor, args, env){
     const saved = this.currentThis;
     this.currentThis = obj;
     const cenv = new CppEnv(this.globals);
@@ -10090,19 +10580,19 @@ class CppInterp {
     // 成员初始化列表(参数可见)
     for(const ini of ctor.inits || []){
       const vals = [];
-      for(const a of ini.args) vals.push(await this.eval(a, cenv));
+      for(const a of ini.args) vals.push(this.eval(a, cenv));
       if(obj.f.has(ini.name)) obj.f.get(ini.name).v = vals[0];
       else if(obj.baseObj){
         const binfo = this.findClass(obj.baseObj.clsName);
         const bc = binfo ? this.pickOverload(binfo.ctors, vals) : null;
-        if(bc) await this.runCtor(obj.baseObj, bc, vals, env);
+        if(bc) this.runCtor(obj.baseObj, bc, vals, env);
       }
     }
     try {
-      if(ctor.body) await this.execBlockSyncLike(ctor.body, cenv);
+      if(ctor.body) this.execBlockSyncLike(ctor.body, cenv);
     } finally { this.currentThis = saved; }
   }
-  async runDtor(obj){
+   runDtor(obj){
     if(!obj || !obj.__cppobj) return;
     const info = this.findClass(obj.clsName);
     if(!info) return;
@@ -10119,7 +10609,7 @@ class CppInterp {
       const savedOut = this.out, savedErr = this.errOut;
       this.out = (t) => buf.push(t);
       this.errOut = this.out;
-      try { await this.execBlockSyncLike(dtor.body, cenv); }
+      try { this.execBlockSyncLike(dtor.body, cenv); }
       catch(e){ console.error('DTOR-ERR:', e && e.message || e); }
       finally {
         this.currentThis = saved;
@@ -10132,16 +10622,16 @@ class CppInterp {
   }
 
   /* ---------- 语句 ---------- */
-  async exec(st, env, isGlobal){
+   exec(st, env, isGlobal){
     switch(st.t){
       case 'empty': return;
       case 'block': {
         const be = new CppEnv(env);
         try {
-          for(const s of st.body) await this.exec(s, be);
+          for(const s of st.body) this.exec(s, be);
         } finally {
           // 栈展开: 逆序析构局部对象
-          while(be.dtors.length) await this.runDtor(be.dtors.pop());
+          while(be.dtors.length) this.runDtor(be.dtors.pop());
         }
         return;
       }
@@ -10152,7 +10642,7 @@ class CppInterp {
             const parts = sp.name.split('::');
             const cls = this.findClass(parts[0]);
             if(cls){
-              let v0 = sp.init ? await this.eval(sp.init, env) : this.defaultOf(st.type);
+              let v0 = sp.init ? this.eval(sp.init, env) : this.defaultOf(st.type);
               cls.statics.set(parts[1], v0);
               continue;
             }
@@ -10161,21 +10651,21 @@ class CppInterp {
           if(sp.isArray && sp.init && sp.init.t === 'braceinit'){
             // C 风格数组带初始化: int arr[5] = {1, 2, 3};
             const arr2 = [];
-            for(const it of sp.init.items) arr2.push(await this.eval(it, env));
-            const n2 = sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : arr2.length;
+            for(const it of sp.init.items) arr2.push(this.eval(it, env));
+            const n2 = sp.arrSize ? this.toInt(this.eval(sp.arrSize, env)) : arr2.length;
             while(arr2.length < n2) arr2.push(this.defaultOf(st.type));
             v = arr2;
             // 标量 C 数组标记 __carray: 区别于 vector 指针的 p[0] 语义
             if(st.type && ['int','long','short','double','float','bool','char','size_t','int64_t','uint64_t','int32_t','uint32_t'].includes(st.type.name)) v.__carray = true;
           } else if(sp.init){
-            if(sp.init.t === 'ctorinit') v = await this.evalCtorInit(sp.init.args, st.type, env);
-            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array'].includes(st.type.name) ? await this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
-            else v = await this.eval(sp.init, env);
+            if(sp.init.t === 'ctorinit') v = this.evalCtorInit(sp.init.args, st.type, env);
+            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array'].includes(st.type.name) ? this.evalBraceContainer(st.type, sp.init.items, env) : this.eval(sp.init.items[0], env);
+            else v = this.eval(sp.init, env);
           } else if(sp.isArray){
-            v = new Array(sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
+            v = new Array(sp.arrSize ? this.toInt(this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
             v.__carray = true;
           } else if(st.type && !st.type.ptr && !st.type.ref && this.findClass(st.type.name)){
-            v = await this.construct(st.type.name, [], st.type);
+            v = this.construct(st.type.name, [], st.type);
           } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(st.type.name)){
             v = this.constructContainer(st.type.name, [], st.type);
           } else v = this.defaultOf(st.type);
@@ -10184,17 +10674,17 @@ class CppInterp {
         }
         return;
       }
-      case 'expr': await this.eval(st.e, env); return;
-      case 'commaexpr': { let last2 = null; for(const ce of st.exprs) last2 = await this.eval(ce, env); return; }
+      case 'expr': this.eval(st.e, env); return;
+      case 'commaexpr': { let last2 = null; for(const ce of st.exprs) last2 = this.eval(ce, env); return; }
       case 'if': {
-        if(this.truthy(await this.eval(st.cond, env))) await this.exec(st.then, env);
-        else if(st.els) await this.exec(st.els, env);
+        if(this.truthy(this.eval(st.cond, env))) this.exec(st.then, env);
+        else if(st.els) this.exec(st.els, env);
         return;
       }
       case 'while': {
         this.checkDeadline();
-        while(this.truthy(await this.eval(st.cond, env))){
-          try { await this.exec(st.body, env); }
+        while(this.truthy(this.eval(st.cond, env))){
+          try { this.exec(st.body, env); }
           catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           this.checkDeadline();
         }
@@ -10202,23 +10692,23 @@ class CppInterp {
       }
       case 'dowhile': {
         do {
-          try { await this.exec(st.body, env); }
+          try { this.exec(st.body, env); }
           catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           this.checkDeadline();
-        } while(this.truthy(await this.eval(st.cond, env)));
+        } while(this.truthy(this.eval(st.cond, env)));
         return;
       }
       case 'for': {
         const fe = new CppEnv(env);
-        if(st.init) await this.exec(st.init, fe);
+        if(st.init) this.exec(st.init, fe);
         this.checkDeadline();
-        while(st.cond === null || this.truthy(await this.eval(st.cond, fe))){
+        while(st.cond === null || this.truthy(this.eval(st.cond, fe))){
           try {
-            await this.exec(st.body, fe);
-            if(st.post) await this.eval(st.post, fe);
+            this.exec(st.body, fe);
+            if(st.post) this.eval(st.post, fe);
           } catch(e){
             if(e instanceof BreakSig) break;
-            if(e instanceof ContSig){ if(st.post) await this.eval(st.post, fe); continue; }
+            if(e instanceof ContSig){ if(st.post) this.eval(st.post, fe); continue; }
             throw e;
           }
           this.checkDeadline();
@@ -10226,13 +10716,13 @@ class CppInterp {
         return;
       }
       case 'foreach': {
-        const it = await this.eval(st.iter, env);
+        const it = this.eval(st.iter, env);
         if(Array.isArray(it)){
           for(let i = 0; i < it.length; i++){
             const fe = new CppEnv(env);
             if(st.isRef) fe.declare(st.name, new CppRef(() => it[i], (nv) => { it[i] = nv; }));
             else fe.declare(st.name, it[i]);
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
@@ -10242,7 +10732,7 @@ class CppInterp {
           for(const pair of entries){
             const fe = new CppEnv(env);
             fe.declare(st.name, new CppPair(pair[0], pair[1]));
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
@@ -10252,7 +10742,7 @@ class CppInterp {
           for(const v of vals){
             const fe = new CppEnv(env);
             fe.declare(st.name, st.isRef ? new CppRef(() => v, () => {}) : v);
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
@@ -10262,21 +10752,21 @@ class CppInterp {
             const fe = new CppEnv(env);
             if(st.isRef) throw new ThrowSig('字符串字符引用不可写');
             fe.declare(st.name, ch);
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
         }
         throw new ThrowSig('range-for 不支持该类型');
       }
-      case 'return': throw new RetSig(st.e ? await this.eval(st.e, env) : undefined);
+      case 'return': throw new RetSig(st.e ? this.eval(st.e, env) : undefined);
       case 'break': throw new BreakSig();
       case 'continue': throw new ContSig();
-      case 'throw': throw new ThrowSig(st.e ? await this.eval(st.e, env) : null);
+      case 'throw': throw new ThrowSig(st.e ? this.eval(st.e, env) : null);
       case 'try': {
         try {
           const tb = new CppEnv(env);
-          for(const s of st.body) await this.exec(s, tb);
+          for(const s of st.body) this.exec(s, tb);
         } catch(e){
           if(e && e.__throw){
             for(const c of st.catches){
@@ -10288,7 +10778,7 @@ class CppInterp {
                   else if(v && v.__cppobj) ce.declare(c.name, new CppRef(() => v, () => {}));
                   else ce.declare(c.name, v);
                 }
-                for(const s of c.body) await this.exec(s, ce);
+                for(const s of c.body) this.exec(s, ce);
                 return;
               }
             }
@@ -10299,19 +10789,19 @@ class CppInterp {
         return;
       }
       case 'switch': {
-        const d = await this.eval(st.disc, env);
+        const d = this.eval(st.disc, env);
         const se = new CppEnv(env);
         let started = false;
         for(const cs of st.cases){
           if(!started && cs.vals !== null){
             for(const ve of cs.vals){
-              if(this.cppEq(d, await this.eval(ve, se))){ started = true; break; }
+              if(this.cppEq(d, this.eval(ve, se))){ started = true; break; }
             }
           }
           if(!started && cs.vals === null) started = true;
           if(started){
             try {
-              for(const s of cs.body) await this.exec(s, se);
+              for(const s of cs.body) this.exec(s, se);
             } catch(e){
               if(e instanceof BreakSig) return;
               throw e; // 无 fallthrough 支持 — break 结束
@@ -10324,19 +10814,19 @@ class CppInterp {
     }
     throw new ThrowSig('未知语句: ' + st.t);
   }
-  async execBlockSyncLike(body, env){ const be = new CppEnv(env); for(const s of body) await this.exec(s, be); }
-  async evalCtorInit(args, type, env){
+   execBlockSyncLike(body, env){ const be = new CppEnv(env); for(const s of body) this.exec(s, be); }
+   evalCtorInit(args, type, env){
     const vals = [];
     for(const a of args){
       if(a.t === 'bracelit'){
         const arr = [];
-        for(const it of a.items) arr.push(await this.eval(it, env));
+        for(const it of a.items) arr.push(this.eval(it, env));
         vals.push(arr);
-      } else vals.push(await this.eval(a, env));
+      } else vals.push(this.eval(a, env));
     }
-    return await this.construct(type ? type.name : null, vals, type);
+    return this.construct(type ? type.name : null, vals, type);
   }
-  async evalBraceContainer(type, items, env){
+   evalBraceContainer(type, items, env){
     if(type.name === 'array' && type.args){
       // std::array<std::array<int, N>, M> graph{ 平铺 N*M 个值 } → 按行分块 (聚合初始化允许平铺)
       const litOf = (nd) => nd && nd.t === 'num' && isFinite(nd.v) ? nd.v : null;
@@ -10349,7 +10839,7 @@ class CppInterp {
         const rows = [];
         for(let r9 = 0; r9 < outerN; r9++){
           const row = [];
-          for(let c9 = 0; c9 < innerN; c9++) row.push(await this.eval(eff[r9 * innerN + c9], env));
+          for(let c9 = 0; c9 < innerN; c9++) row.push(this.eval(eff[r9 * innerN + c9], env));
           rows.push(row);
         }
         return rows;
@@ -10361,21 +10851,21 @@ class CppInterp {
       const targs = type.args ? type.args.filter(x => x && x.t === 'targ') : [];
       const firstTargName = targs.length && targs[0].type ? targs[0].type.name : null;
       const rowMode = firstTargName !== 'pair';
-      const evalRow = async (node) => {
+      const evalRow = (node) => {
         if(node.t === 'bracelit'){
           const row = [];
-          for(const sub of node.items) row.push(await evalRow(sub));
+          for(const sub of node.items) row.push(evalRow(sub));
           return row;
         }
-        return await this.eval(node, env);
+        return this.eval(node, env);
       };
       // 聚合层展开: g{{{1,2},{3,4}}} 的 decl 花括号内只有单个"聚合 bracelit" → 展平一层
       let effItems = items;
       if(rowMode && items.length === 1 && items[0].t === 'bracelit' && items[0].items.length && items[0].items.every(x => x.t === 'bracelit')) effItems = items[0].items;
       for(const it of effItems){
-        if(rowMode && it.t === 'bracelit' && it.items.some(x => x.t === 'bracelit')) arr.push(await evalRow(it));
+        if(rowMode && it.t === 'bracelit' && it.items.some(x => x.t === 'bracelit')) arr.push(evalRow(it));
         else {
-          const v = await this.eval(it, env);
+          const v = this.eval(it, env);
           // 单层 bracelit 行: {1,2} 按上下文区分子容器/pair
           if(rowMode && it.t === 'bracelit' && v && v.__pair) arr.push([v.first, v.second]);
           else arr.push(v);
@@ -10387,32 +10877,32 @@ class CppInterp {
     if(type.name === 'map'){
       const m = new CppMap();
       for(const it of items){
-        const pair = await this.eval(it, env);
+        const pair = this.eval(it, env);
         if(pair && pair.__pair) m.m.set(this.mapKey(pair.first), [pair.first, pair.second]);
       }
       return m;
     }
     if(type.name === 'set'){
       const s = new CppSet();
-      for(const it of items){ const v = await this.eval(it, env); s.m.set(this.mapKey(v), [v]); }
+      for(const it of items){ const v = this.eval(it, env); s.m.set(this.mapKey(v), [v]); }
       return s;
     }
-    if(type.name === 'string') return await this.eval(items[0], env);
+    if(type.name === 'string') return this.eval(items[0], env);
     return null;
   }
-  async construct(clsName, args, ty){
+   construct(clsName, args, ty){
     if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(clsName)) return this.constructContainer(clsName, args, ty);
     if(clsName === 'string') return args.length ? this.toStr(args[0]) : '';
     const info = this.findClass(clsName);
     if(info) return this.initInstance(clsName, args);
     return null;
   }
-  async initInstance(clsName, args){
+   initInstance(clsName, args){
     const info = this.findClass(clsName);
     const obj = this.newInstance(clsName, args);
     let ctor = this.pickOverload(info.ctors, args);
     if(!ctor && info.ctors.length) ctor = info.ctors[0];
-    if(ctor) await this.runCtor(obj, ctor, args, this.globals);
+    if(ctor) this.runCtor(obj, ctor, args, this.globals);
     return obj;
   }
   deepCopyValue(v){
@@ -10534,7 +11024,7 @@ class CppInterp {
   }
 
   /* ---------- 表达式 ---------- */
-  async eval(e, env){
+   eval(e, env){
     switch(e.t){
       case 'num': return e.v;
       case 'str': return e.v;
@@ -10577,18 +11067,18 @@ class CppInterp {
           // 取地址 → 引用; 非变量左值(如 &vec)求值后包 Cell
           const addr = this.evalAddressable(e.e, env);
           if(addr && addr.__ref) return addr;
-          const rv = await this.eval(e.e, env);
+          const rv = this.eval(e.e, env);
           const rc = new Cell(rv);
           return new CppRef(() => rc.v, (nv) => { rc.v = nv; });
         }
         if(e.op === '*'){
-          const v = derefRef(await this.eval(e.e, env));
+          const v = derefRef(this.eval(e.e, env));
           if(v && v.__iter) return v.v[v.pos];
           if(v && v.__ref) return v.get();
           if(v && v.__boxed) return v.cell.v;
           return v;
         }
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         if(e.op === '!') return !this.truthy(v);
         if(e.op === '-') return -v;
         if(e.op === '+') return v;
@@ -10596,32 +11086,32 @@ class CppInterp {
         return v;
       }
       case 'pre': {
-        const cur = await this.eval(e.e, env);
+        const cur = this.eval(e.e, env);
         const nv = this.numAdd(cur, e.op === '++' ? 1 : -1);
-        await this.assignTo(e.e, nv, env);
+        this.assignTo(e.e, nv, env);
         return nv;
       }
       case 'post': {
-        const cur = await this.eval(e.e, env);
+        const cur = this.eval(e.e, env);
         const nv = this.numAdd(cur, e.op === '++' ? 1 : -1);
-        await this.assignTo(e.e, nv, env);
+        this.assignTo(e.e, nv, env);
         return cur;
       }
       case 'assign': {
-        let v = await this.eval(e.r, env);
+        let v = this.eval(e.r, env);
         if(e.op !== '='){
-          const cur = await this.eval(e.l, env);
+          const cur = this.eval(e.l, env);
           v = this.binopRaw(e.op.slice(0, -1), cur, v);
         }
-        await this.assignTo(e.l, v, env);
+        this.assignTo(e.l, v, env);
         return v;
       }
-      case 'ternary': return this.truthy(await this.eval(e.c, env)) ? await this.eval(e.a, env) : await this.eval(e.b, env);
+      case 'ternary': return this.truthy(this.eval(e.c, env)) ? this.eval(e.a, env) : this.eval(e.b, env);
       case 'call': return this.evalCall(e, env);
       case 'index': {
-        let xr = await this.eval(e.x, env);
+        let xr = this.eval(e.x, env);
         // 指针参数: 指向容器对象时 arr[0] 即 *arr; 指向裸 C 数组时 arr[0] 即首元素
-        if(xr && xr.__ref && this.toInt(await this.eval(e.i, env)) === 0){
+        if(xr && xr.__ref && this.toInt(this.eval(e.i, env)) === 0){
           const derefed = xr.get();
           // 指向容器(vector/map/set/对象)的指针: p[0] 即 *p; 指向 C 数组(int* + new[])的指针: p[0] 即首元素
           if(derefed && (Array.isArray(derefed) && !derefed.__carray || derefed.__cppmap || derefed.__cppset || (derefed.__cppobj && !derefed.__carray))) return derefed;
@@ -10629,7 +11119,7 @@ class CppInterp {
         let x = derefRef(xr);
         let dd2 = 0;
         while(x && x.__ref && x.__ptrflag && dd2++ < 4) x = derefRef(x); // 指针参数 ref 链产物
-        const rawKey2 = await this.eval(e.i, env);
+        const rawKey2 = this.eval(e.i, env);
         const i = x && x.__cppmap ? rawKey2 : this.toInt(rawKey2);
         if(Array.isArray(x)){
           if(i < 0 || i >= x.length){
@@ -10655,8 +11145,8 @@ class CppInterp {
         throw new ThrowSig('该类型不支持下标 (实际类型: ' + (x === null ? 'null' : x === undefined ? 'undefined' : Array.isArray(x) ? 'array' : x.__cppbox ? 'boxed' : x.__ref ? 'ref' : x.__ptrarith ? 'ptrarith' : typeof x) + (x && x.constructor ? '/' + x.constructor.name : '') + ' inner=' + (inner2 === null ? 'null' : Array.isArray(inner2) ? 'array(' + inner2.length + ')' : typeof inner2 + (inner2 && typeof inner2 === 'object' ? ':' + Object.keys(inner2).slice(0, 6).join(',') + (inner2.__carray ? ' CARRAY' : '') : '')) + ')'); }
       }
       case 'member': {
-        if(e.scope) return await this.memberScoped(e, env);
-        const raw = await this.eval(e.x, env);
+        if(e.scope) return this.memberScoped(e, env);
+        const raw = this.eval(e.x, env);
         const obj = derefRef(raw);
         return this.memberValue(obj, e.name);
       }
@@ -10665,16 +11155,16 @@ class CppInterp {
       }
       case 'new': {
         const vals = [];
-        for(const a of e.args) vals.push(await this.eval(a, env));
+        for(const a of e.args) vals.push(this.eval(a, env));
         const tn = e.type && e.type.name;
         if(tn && ['int','long','short','double','float','bool','char'].includes(tn)){
           return new CppBoxed(new Cell(vals.length ? vals[0] : this.defaultOf(e.type)));
         }
         if(e.type && e.type.ptr){ /* new T → 指针语义用 Boxed */ return new CppBoxed(new Cell(this.construct(tn, vals))); }
-        return await this.construct(tn, vals);
+        return this.construct(tn, vals);
       }
       case 'newarr': {
-        const n = this.toInt(await this.eval(e.size, env));
+        const n = this.toInt(this.eval(e.size, env));
         const tn = e.type && e.type.name;
         if(tn === 'char') return new Array(n).fill('\0').map(() => '\0');
         const raw2 = new Array(n).fill(this.defaultOf(e.type));
@@ -10682,19 +11172,19 @@ class CppInterp {
         return raw2;
       }
       case 'delete': {
-        const p = await this.eval(e.e, env);
+        const p = this.eval(e.e, env);
         if(p && p.__boxed){ if(p.cell.v && p.cell.v.__cppobj) this.runDtor(p.cell.v); p.cell.v = null; return; }
-        if(p && p.__cppobj) await this.runDtor(p);
+        if(p && p.__cppobj) this.runDtor(p);
         return;
       }
       case 'sizeof': {
         if(e.type) return 4;
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         if(Array.isArray(v)) return v.length * 4;
         return 4;
       }
       case 'cast': {
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         return this.convertTo(v, e.type);
       }
       case 'convert': {
@@ -10703,14 +11193,14 @@ class CppInterp {
           const ctorCell = env.cell(e.type.name);
           if(ctorCell && ctorCell.v && ctorCell.v.__native){
             const args4 = [];
-            for(const a of e.e.args) args4.push(await this.eval(a, env));
+            for(const a of e.e.args) args4.push(this.eval(a, env));
             return this.callValue(ctorCell.v, args4);
           }
           const vals3 = [];
-          for(const a of e.e.args) vals3.push(await this.eval(a, env));
+          for(const a of e.e.args) vals3.push(this.eval(a, env));
           return this.convertTo(vals3[0], e.type);
         }
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         return this.convertTo(v, e.type);
       }
       case 'braceinit': {
@@ -10718,29 +11208,46 @@ class CppInterp {
       }
       case 'bracelit': {
         const vals2 = [];
-        for(const it of e.items) vals2.push(await this.eval(it, env));
+        for(const it of e.items) vals2.push(this.eval(it, env));
         if(vals2.length === 2) return new CppPair(vals2[0], vals2[1]);
         if(vals2.length === 1) return vals2[0];
         return vals2;
       }
       case 'typeexpr': return this.defaultOf(e.ty);
-      case 'throwexpr': throw new ThrowSig(await this.eval(e.e, env));
+      case 'throwexpr': throw new ThrowSig(this.eval(e.e, env));
     }
     throw new ThrowSig('未知表达式: ' + e.t);
   }
 
-  async evalBin(e, env){
+   evalBin(e, env){
+    {
+      const op = e.op;
+      if(op === '+' || op === '-' || op === '*' || op === '%'){
+        const lt = e.l.t, rt = e.r.t;
+        if((lt === 'ident' || lt === 'int' || lt === 'float' || lt === 'char') && (rt === 'ident' || rt === 'int' || rt === 'float' || rt === 'char')){
+          const a = this.eval(e.l, env);
+          const b = this.eval(e.r, env);
+          if(typeof a === 'number' && typeof b === 'number' && !(op === '%' && b === 0)){
+            if(op === '+') return a + b;
+            if(op === '-') return a - b;
+            if(op === '*') return a * b;
+            return a % b;
+          }
+          /* 非数值或除零: 落回通用路径 (子表达式纯, 重算安全) */
+        }
+      }
+    }
     const op = e.op;
     if(op === '&&'){
-      if(!this.truthy(await this.eval(e.l, env))) return false;
-      return this.truthy(await this.eval(e.r, env));
+      if(!this.truthy(this.eval(e.l, env))) return false;
+      return this.truthy(this.eval(e.r, env));
     }
     if(op === '||'){
-      if(this.truthy(await this.eval(e.l, env))) return true;
-      return this.truthy(await this.eval(e.r, env));
+      if(this.truthy(this.eval(e.l, env))) return true;
+      return this.truthy(this.eval(e.r, env));
     }
-    const l = await this.eval(e.l, env);
-    const r = await this.eval(e.r, env);
+    const l = this.eval(e.l, env);
+    const r = this.eval(e.r, env);
     // ostream 链
     if(op === '<<' && l && l.__ostream !== undefined){
       this.streamWrite(l, r);
@@ -10889,7 +11396,7 @@ class CppInterp {
     return null; // 其它左值由调用方处理
   }
 
-  async assignTo(lhs, val, env){
+   assignTo(lhs, val, env){
     if(lhs.t === 'ident'){
       const c = env.cell(lhs.name, true);
       const cur = c.v;
@@ -10898,17 +11405,17 @@ class CppInterp {
       return;
     }
     if(lhs.t === 'un' && lhs.op === '*'){
-      const p = await this.eval(lhs.e, env);
+      const p = this.eval(lhs.e, env);
       if(p && p.__iter){ p.v[p.pos] = val; return; }
       if(p && p.__boxed){ p.cell.v = val; return; }
       if(p && p.__ref){ p.set(val); return; }
       throw new ThrowSig('无效的解引用赋值');
     }
     if(lhs.t === 'index'){
-      let x = derefRef(await this.eval(lhs.x, env));
+      let x = derefRef(this.eval(lhs.x, env));
         let dd3 = 0;
         while(x && x.__ref && x.__ptrflag && dd3++ < 4) x = derefRef(x);
-      const rawKey = await this.eval(lhs.i, env);
+      const rawKey = this.eval(lhs.i, env);
       const i = x && x.__cppmap ? rawKey : this.toInt(rawKey);
       if(Array.isArray(x)){
         if(i < 0 || i >= x.length){
@@ -10928,7 +11435,7 @@ class CppInterp {
       throw new ThrowSig('该类型不支持下标赋值');
     }
     if(lhs.t === 'member'){
-      const raw = await this.eval(lhs.x, env);
+      const raw = this.eval(lhs.x, env);
       const obj = derefRef(raw);
       if(obj && obj.__cppobj){
         if(obj.f.has(lhs.name)){ obj.f.get(lhs.name).v = val; return; }
@@ -10943,7 +11450,7 @@ class CppInterp {
     throw new ThrowSig('无法赋值到该表达式');
   }
 
-  async memberScoped(e, env){
+   memberScoped(e, env){
     // e.x 是 numeric_limits<int64_t> 之类的 typeexpr/convert 链
     const raw = e.x;
     if(raw && (raw.t === 'typeexpr' || raw.t === 'convert' || raw.t === 'ident') && e.name && e.scope){
@@ -10954,7 +11461,7 @@ class CppInterp {
         if(e.name === 'min') return new CppNative('min', () => tn === 'int' ? -2147483648 : -Number.MAX_SAFE_INTEGER);
       }
     }
-    const obj = await this.eval(raw, env);
+    const obj = this.eval(raw, env);
     return this.memberValue(obj, e.name);
   }
   memberValue(obj, name){
@@ -11011,7 +11518,7 @@ class CppInterp {
     const n2 = parseFloat(x);
     return isNaN(n2) ? 0 : n2;
   }
-  async evalCall(e, env){
+   evalCall(e, env){
     let f;
     if(e.f && e.f.t === 'ident' && !e.f.name.includes('::') && !e.f.stdq && this.nsPrefix){
       // 命名空间内裸调用: s::p::f 体里的 reverse → 先找 s::p::reverse (C++ 作用域查找; 局部变量除外)
@@ -11020,11 +11527,11 @@ class CppInterp {
       const qn = this.nsPrefix + '::' + e.f.name;
       const qc = this.globals.cell(qn);
       if(qc && !hasLocal) f = qc.v;
-      else f = await this.eval(e.f, env);
+      else f = this.eval(e.f, env);
     } else if(e.f && e.f.t === 'ident' && e.f.name.includes('::') && this.nsPrefix && !this.globals.cell(e.f.name)){
-      try { f = await this.eval(e.f, env); }
+      try { f = this.eval(e.f, env); }
       catch(e9){ if(e9 && e9.__cnameerr) f = null; else throw e9; }
-    } else f = await this.eval(e.f, env);
+    } else f = this.eval(e.f, env);
     if(!f && e.f && e.f.t === 'ident' && e.f.name.includes('::') && this.nsPrefix && !this.globals.cell(e.f.name)){
       // ns 内限定调用相对解析: sorting 体内 selection_sort_recursive::findMinIndex → sorting::selection_sort_recursive::...
       const qn9 = this.nsPrefix + '::' + e.f.name;
@@ -11048,19 +11555,19 @@ class CppInterp {
       }
       if(a.t === 'index'){
         // 下标左值 → 引用 (swap(v[i], v[j]) 等); 指针参数 ref 链(arr→ref→容器)先彻底解包
-        let x = derefRef(await this.eval(a.x, env));
+        let x = derefRef(this.eval(a.x, env));
         let ddI9 = 0;
         while(x && x.__ref && x.__ptrflag && ddI9++ < 4) x = derefRef(x);
-        const rawKey = await this.eval(a.i, env);
+        const rawKey = this.eval(a.i, env);
         const i = x && x.__cppmap ? rawKey : this.toInt(rawKey);
         if(Array.isArray(x)){ args.push(new CppRef(() => x[i], (nv) => { x[i] = nv; })); continue; }
         if(typeof x === 'string'){ args.push(new CppRef(() => x[i], () => {})); continue; }
         if(x && x.__cppmap){ args.push(new CppRef(() => { const h = this.mapKey(i); if(!x.m.has(h)) x.m.set(h, [i, this.defaultOf(this.mapValueType(x))]); return x.m.get(h)[1]; }, (nv) => { x.m.set(this.mapKey(i), [i, nv]); })); continue; }
-        args.push(await this.eval(a, env));
+        args.push(this.eval(a, env));
         continue;
       }
       if(a.t === 'member'){
-        let obj = derefRef(await this.eval(a.x, env));
+        let obj = derefRef(this.eval(a.x, env));
         let ddM9 = 0;
         while(obj && obj.__ref && obj.__ptrflag && ddM9++ < 4) obj = derefRef(obj);
         if(obj && obj.__cppobj && obj.f.has(a.name)){
@@ -11068,17 +11575,17 @@ class CppInterp {
           args.push(new CppRef(() => cell.v, (nv) => { cell.v = nv; }));
           continue;
         }
-        const sv = await this.eval(a, env);
+        const sv = this.eval(a, env);
         args.push(sv);
         continue;
       }
-      args.push(await this.eval(a, env));
+      args.push(this.eval(a, env));
     }
     // getline(cin, s) — s 需要引用语义
     if(f && f.__native && f.name === 'getline' && e.args[1]){
       const line = this.readLine();
       if(line === null){ const e2 = new Error('getline: 输入已结束'); e2.__throw = true; throw e2; }
-      await this.assignTo(e.args[1], line, env);
+      this.assignTo(e.args[1], line, env);
       return e.args[0] && e.args[0].t === 'ident' ? env.get(e.args[0].name) : args[0];
     }
     return this.callValue(f, args);
@@ -11132,7 +11639,7 @@ class CppInterp {
       throw e2;
     }
   }
-  async callFunc(f, args){
+   callFunc(f, args){
     if(this.depth > 800){ const e2 = new Error('stack overflow (递归过深)'); e2.__throw = true; throw e2; }
     this.depth++;
     const prevNs = this.nsPrefix;
@@ -11167,17 +11674,17 @@ class CppInterp {
       }
       this.bindNTTP(f, args, env);
       try {
-        for(const s of f.body || []) await this.exec(s, env);
+        for(const s of f.body || []) this.exec(s, env);
         return undefined;
       } catch(e2){
         if(e2 instanceof RetSig) return e2.v;
         throw e2;
       } finally {
-        while(env.dtors.length) await this.runDtor(env.dtors.pop());
+        while(env.dtors.length) this.runDtor(env.dtors.pop());
       }
     } finally { this.depth--; this.nsPrefix = prevNs; }
   }
-  async callValue(f, args){
+   callValue(f, args){
     // 注意: 不在此处解包 __argcell — 引用形参需要它绑定实参单元格
     if(f && f.__bound){
       const m = f.method;
@@ -11217,13 +11724,13 @@ class CppInterp {
         }
         this.bindNTTP(f, args, env);
         try {
-          for(const s of f.body || []) await this.exec(s, env);
+          for(const s of f.body || []) this.exec(s, env);
           return undefined;
         } catch(e2){
           if(e2 instanceof RetSig) return e2.v;
           throw e2;
         } finally {
-          while(env.dtors.length) await this.runDtor(env.dtors.pop());
+          while(env.dtors.length) this.runDtor(env.dtors.pop());
         }
       } finally { this.depth--; this.nsPrefix = prevNs; }
     }
@@ -11232,11 +11739,11 @@ class CppInterp {
       catch(e3){ if(e3 && e3.__throw && !e3.__nativename){ e3.__nativename = f.name; e3.stack = new Error().stack; } throw e3; }
     }
     if(f && f.__classref){
-      return await this.construct(f.__classref, args);
+      return this.construct(f.__classref, args);
     }
     throw new ThrowSig('调用了不可调用的值 (' + this.cppTypeName(f) + ')');
   }
-  async invokeMethod(obj, m, args){
+   invokeMethod(obj, m, args){
     if(args && args.some(a => a && a.__argcell)) args = args.map(a => this.unwrapArg(a));
     if(m.isPure){ const e2 = new Error('pure virtual method call'); e2.__throw = true; throw e2; }
     if(!m.body) return undefined;
@@ -11245,7 +11752,7 @@ class CppInterp {
       let ai = 0;
       for(const pp of m.params || []){ cenv.declare(pp.name || 'arg' + ai, args[ai]); ai++; }
       try {
-        for(const s of m.body) await this.exec(s, cenv);
+        for(const s of m.body) this.exec(s, cenv);
         return undefined;
       } catch(e2){ if(e2 instanceof RetSig) return e2.v; throw e2; }
     }
@@ -11268,15 +11775,15 @@ class CppInterp {
     }
     try {
       const self = this;
-      return await (async () => {
+      return (() => {
         try {
-          for(const s of m.body) await self.exec(s, cenv);
+          for(const s of m.body) self.exec(s, cenv);
           return undefined;
         } catch(e2){
           if(e2 instanceof RetSig) return e2.v;
           throw e2;
         } finally {
-          while(cenv.dtors.length) await self.runDtor(cenv.dtors.pop());
+          while(cenv.dtors.length) self.runDtor(cenv.dtors.pop());
         }
       })();
     } finally { this.currentThis = saved; }
@@ -11359,19 +11866,19 @@ class CppInterp {
     if(x && x.__cppmap) return '{' + [...x.m.values()].map(p => this.fmtStream(p[0], stream) + ': ' + this.fmtStream(p[1], stream)).join(', ') + '}';
     return String(x);
   }
-  async streamRead(cin, target, targetExpr, env){
+   streamRead(cin, target, targetExpr, env){
     const tok = this.readToken();
     if(tok === null){
       // C++11 语义: 提取失败置 0 (cin 进入 fail 态), 不抛出
-      try { await this.assignTo(targetExpr, 0, env); } catch(e3) {}
+      try { this.assignTo(targetExpr, 0, env); } catch(e3) {}
       return cin;
     }
-    const cur = derefRef(await this.eval(targetExpr, env));
+    const cur = derefRef(this.eval(targetExpr, env));
     let v = tok;
     if(isNum(cur)) v = /^-?\d+$/.test(tok) ? parseInt(tok, 10) : parseFloat(tok);
     if(typeof cur === 'boolean') v = tok === '1' || tok === 'true';
     if(cur && cur.__cppobj) v = tok; // string 对象
-    await this.assignTo(targetExpr, v, env);
+    this.assignTo(targetExpr, v, env);
     return cin;
   }
 
@@ -12925,7 +13432,7 @@ class RustInterp {
     return s;
   }
 
-  async runTop(src){
+   runTop(src){
     let prog;
     try { prog = rustParse(src); }
     catch(e){
@@ -12957,7 +13464,7 @@ class RustInterp {
       }
       const main = this.funcs.get('main');
       if(main){
-        await this.callFn(main, []);
+        this.callFn(main, []);
       }
       return {ok: true, code: 0};
     } catch(e){
@@ -12971,7 +13478,7 @@ class RustInterp {
     }
   }
 
-  async callFn(def, args, thisVal){
+   callFn(def, args, thisVal){
     if(this.depth > 900){ throw new PanicSig('stack overflow (递归过深)'); }
     this.depth++;
     try {
@@ -12994,7 +13501,7 @@ class RustInterp {
       try {
         let last = undefined;
         for(const st of def.body ? def.body.stmts : []){
-          const r = await this.exec(st, env);
+          const r = this.exec(st, env);
           if(r && r.__val !== undefined) last = r.__val;
         }
         return last;
@@ -13006,27 +13513,27 @@ class RustInterp {
   }
 
   /* 执行语句; 返回 {__val} 表示块值 (exprval) */
-  async exec(st, env){
+   exec(st, env){
     this.checkDeadline();
     switch(st.t){
       case 'empty': return undefined;
       case 'let': {
-        let v = st.init ? await this.eval(st.init, env) : null;
+        let v = st.init ? this.eval(st.init, env) : null;
         if(v && v.__rsref) v = v;  // 绑定保留引用 (move 语义忽略)
         this.bindPattern(st.pat, v, env);
         return undefined;
       }
-      case 'exprst': await this.eval(st.e, env); return undefined;
+      case 'exprst': this.eval(st.e, env); return undefined;
       case 'exprval': {
-        const v = await this.eval(st.e, env);
+        const v = this.eval(st.e, env);
         return {__val: v};
       }
       case 'return': {
-        const v = st.v ? await this.eval(st.v, env) : (st.v === null ? undefined : undefined);
+        const v = st.v ? this.eval(st.v, env) : (st.v === null ? undefined : undefined);
         throw new RetSig(st.v ? v : undefined);
       }
       case 'break': {
-        const v = st.v ? await this.eval(st.v, env) : undefined;
+        const v = st.v ? this.eval(st.v, env) : undefined;
         throw new BreakSig(st.v ? v : undefined);
       }
       case 'continue': throw new ContSig();
@@ -13035,14 +13542,14 @@ class RustInterp {
           this.checkDeadline();
           let go;
           if(st.letp){
-            const d = await this.eval(st.cond, env);
+            const d = this.eval(st.cond, env);
             const b = this.matchPattern(st.letp, derefVal(d));
             if(!b) break;
             for(const [k, v] of b) env.declare(k, v);
             go = true;
-          } else go = truthy(derefVal(await this.eval(st.cond, env)));
+          } else go = truthy(derefVal(this.eval(st.cond, env)));
           if(!go) break;
-          try { await this.execBody(st.body, env); }
+          try { this.execBody(st.body, env); }
           catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
         }
         return undefined;
@@ -13050,7 +13557,7 @@ class RustInterp {
       case 'loop': {
         while(true){
           this.checkDeadline();
-          try { await this.execBody(st.body, env); }
+          try { this.execBody(st.body, env); }
           catch(e){
             if(e instanceof BreakSig) return undefined;
             if(e instanceof ContSig) continue;
@@ -13059,7 +13566,7 @@ class RustInterp {
         }
       }
       case 'for': {
-        const it0 = derefVal(await this.eval(st.iter, env));
+        const it0 = derefVal(this.eval(st.iter, env));
         // 数组/切片 → 元素引用绑定 (for v in arr { *v = x } 写穿)
         if(Array.isArray(it0) || (it0 && it0.__rsslice)){
           const n = arrLen(it0);
@@ -13071,7 +13578,7 @@ class RustInterp {
             );
             const fe = new REnv(env);
             this.bindPattern(st.pat, elemRef, fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -13082,7 +13589,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, i, fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -13092,7 +13599,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, it0.a[it0.i++], fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -13102,7 +13609,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, ch, fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -13112,7 +13619,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, new RTuple([this.unmapKey(k), v]), fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -13121,42 +13628,42 @@ class RustInterp {
       }
       case 'if': {
         if(st.letp){
-          const d = derefVal(await this.eval(st.cond, env));
+          const d = derefVal(this.eval(st.cond, env));
           const b = this.matchPattern(st.letp, d);
           if(b){
             const fe = new REnv(env);
             for(const [k, v] of b) fe.declare(k, v);
-            const r = await this.execBody(st.then, fe);
+            const r = this.execBody(st.then, fe);
             if(r && r.__val !== undefined) return r;
             return undefined;
           }
-          if(st.els) return await this.exec(st.els, env);
+          if(st.els) return this.exec(st.els, env);
           return undefined;
         }
-        if(truthy(derefVal(await this.eval(st.cond, env)))){
-          const r = await this.execBody(st.then, env);
+        if(truthy(derefVal(this.eval(st.cond, env)))){
+          const r = this.execBody(st.then, env);
           if(r && r.__val !== undefined) return r;
           return undefined;
         }
         if(st.els){
-          const r = await this.exec(st.els, env);
+          const r = this.exec(st.els, env);
           if(r && r.__val !== undefined) return r;
           return undefined;
         }
         return undefined;
       }
       case 'block': {
-        return await this.execBody(st, env);
+        return this.execBody(st, env);
       }
     }
     return undefined;
   }
 
-  async execBody(block, penv){
+   execBody(block, penv){
     const env = new REnv(penv);
     let last = undefined;
     for(const st of block.stmts){
-      const r = await this.exec(st, env);
+      const r = this.exec(st, env);
       if(r && r.__val !== undefined) last = r.__val;
     }
     return last === undefined ? undefined : {__val: last};
@@ -13242,7 +13749,7 @@ class RustInterp {
   }
 
   /* ---- 表达式求值 ---- */
-  async eval(e, env){
+   eval(e, env){
     switch(e.t){
       case 'num': return e.v;
       case 'str': return e.v;
@@ -13263,55 +13770,55 @@ class RustInterp {
         throw new PanicSig('未定义的标识符: ' + e.name);
       }
       case 'un': {
-        if(e.op === '-'){ const v = derefVal(await this.eval(e.e, env)); return -v; }
-        if(e.op === '!'){ const v = derefVal(await this.eval(e.e, env)); return !truthy(v); }
+        if(e.op === '-'){ const v = derefVal(this.eval(e.e, env)); return -v; }
+        if(e.op === '!'){ const v = derefVal(this.eval(e.e, env)); return !truthy(v); }
         if(e.op === '*'){
           // 解引用: 读
-          const target = await this.evalDerefTarget(e.e, env);
+          const target = this.evalDerefTarget(e.e, env);
           if(target && target.__rsref) return target.get();
-          return derefVal(await this.eval(e.e, env));
+          return derefVal(this.eval(e.e, env));
         }
-        if(e.op === '&') return await this.eval(e.e, env);  // 引用透明
+        if(e.op === '&') return this.eval(e.e, env);  // 引用透明
         return undefined;
       }
-      case 'bin': return await this.evalBin(e, env);
+      case 'bin': return this.evalBin(e, env);
       case 'assignexpr': {
-        const rv0 = derefVal(await this.eval(e.r, env));
-        if(e.op === '='){ await this.assignTo(e.l, rv0, env); return null; }
-        const cur = derefVal(await this.eval(e.l, env));
+        const rv0 = derefVal(this.eval(e.r, env));
+        if(e.op === '='){ this.assignTo(e.l, rv0, env); return null; }
+        const cur = derefVal(this.eval(e.l, env));
         const nv0 = this.applyBin(e.op.slice(0, -1), rv0, cur);
-        await this.assignTo(e.l, nv0, env);
+        this.assignTo(e.l, nv0, env);
         return null;
       }
-      case 'cast': return derefVal(await this.eval(e.e, env));  // 数值转换宽容
+      case 'cast': return derefVal(this.eval(e.e, env));  // 数值转换宽容
       case 'tuple': {
         const items = [];
-        for(const it of e.items) items.push(await this.eval(it, env));
+        for(const it of e.items) items.push(this.eval(it, env));
         return new RTuple(items);
       }
       case 'arraylit': {
         const a = [];
-        for(const it of e.items) a.push(await this.eval(it, env));
+        for(const it of e.items) a.push(this.eval(it, env));
         return a;
       }
       case 'arrayfill': {
-        const v = await this.eval(e.v, env);
-        const n = await this.eval(e.n, env);
+        const v = this.eval(e.v, env);
+        const n = this.eval(e.n, env);
         return new Array(Math.max(0, Math.trunc(n))).fill(v);
       }
       case 'range': {
-        const from = e.from ? derefVal(await this.eval(e.from, env)) : 0;
-        const to = e.to ? derefVal(await this.eval(e.to, env)) : null;
+        const from = e.from ? derefVal(this.eval(e.from, env)) : 0;
+        const to = e.to ? derefVal(this.eval(e.to, env)) : null;
         return new RRange(from, to, !!e.incl);
       }
       case 'index': {
-        const x = derefVal(await this.eval(e.x, env));
+        const x = derefVal(this.eval(e.x, env));
         if(x && x.__rsmap){
-          const k0 = derefVal(await this.eval(e.i, env));
+          const k0 = derefVal(this.eval(e.i, env));
           const kk = this.mapKey(k0);
           return x.m.has(kk) ? x.m.get(kk) : null;
         }
-        const i = Math.trunc(derefVal(await this.eval(e.i, env)));
+        const i = Math.trunc(derefVal(this.eval(e.i, env)));
         if(Array.isArray(x) || (x && x.__rsslice)){
           if(i < 0 || i >= arrLen(x)) throw new PanicSig('index out of bounds: the len is ' + arrLen(x) + ' but the index is ' + i);
           return arrGet(x, i);
@@ -13320,9 +13827,9 @@ class RustInterp {
         return undefined;
       }
       case 'slice': {
-        const x = derefVal(await this.eval(e.x, env));
-        const from = e.from ? Math.trunc(derefVal(await this.eval(e.from, env))) : null;
-        const to = e.to ? Math.trunc(derefVal(await this.eval(e.to, env))) : null;
+        const x = derefVal(this.eval(e.x, env));
+        const from = e.from ? Math.trunc(derefVal(this.eval(e.from, env))) : null;
+        const to = e.to ? Math.trunc(derefVal(this.eval(e.to, env))) : null;
         if(Array.isArray(x) || (x && x.__rsslice)) return makeSlice(x, from, to);
         if(typeof x === 'string'){
           const f0 = from === null ? 0 : from, t0 = to === null ? x.length : to;
@@ -13331,31 +13838,31 @@ class RustInterp {
         throw new PanicSig('类型不可切片');
       }
       case 'field': {
-        const x = derefVal(await this.eval(e.x, env));
+        const x = derefVal(this.eval(e.x, env));
         if(x && x.__rsobj) return x.f.get(e.name);
         if(x && x.__rstuple) return x.items[Number(e.name)];
         if(x && x.__rsenum && Array.isArray(x.data) && x.data[0] && x.data[0].__rsobj) return x.data[0].f.get(e.name);
         return undefined;
       }
-      case 'method': return await this.evalMethod(e, env);
-      case 'call': return await this.evalCall(e, env);
+      case 'method': return this.evalMethod(e, env);
+      case 'call': return this.evalCall(e, env);
       case 'if': {
-        const r = await this.exec(e, env);   // if 复用语句执行 (块值)
+        const r = this.exec(e, env);   // if 复用语句执行 (块值)
         return r && r.__val !== undefined ? r.__val : null;
       }
       case 'match': {
-        const d = derefVal(await this.eval(e.disc, env));
+        const d = derefVal(this.eval(e.disc, env));
         for(const arm of e.arms){
           for(const pat of arm.pats){
             const b = this.matchPattern(pat, d);
             if(b === null) continue;
-            if(arm.guard && !truthy(derefVal(await this.eval(arm.guard, this.bindEnv(b, env))))) continue;
+            if(arm.guard && !truthy(derefVal(this.eval(arm.guard, this.bindEnv(b, env))))) continue;
             const fe = this.bindEnv(b, env);
             if(arm.body.t === 'block'){
-              const r = await this.execBody(arm.body, fe);
+              const r = this.execBody(arm.body, fe);
               return r && r.__val !== undefined ? r.__val : null;
             }
-            return await this.eval(arm.body, fe);
+            return this.eval(arm.body, fe);
           }
         }
         throw new PanicSig('没有任何分支匹配成功');
@@ -13364,7 +13871,7 @@ class RustInterp {
       case 'loopexpr': {
         while(true){
           this.checkDeadline();
-          try { await this.execBody(e.body, env); }
+          try { this.execBody(e.body, env); }
           catch(ex){
             if(ex instanceof BreakSig) return ex.v !== undefined ? ex.v : null;
             if(ex instanceof ContSig) continue;
@@ -13373,12 +13880,12 @@ class RustInterp {
         }
       }
       case 'block': {
-        const r = await this.execBody(e, env);
+        const r = this.execBody(e, env);
         return r && r.__val !== undefined ? r.__val : null;
       }
       case 'try': {
         // expr? — Option/Result 传播
-        const v = derefVal(await this.eval(e.e, env));
+        const v = derefVal(this.eval(e.e, env));
         if(v && v.__rsenum){
           if(v.enum === 'Option') return v.variant === 'Some' ? v.data[0] : throwEarlyReturn(null, this);
           if(v.enum === 'Result'){
@@ -13401,27 +13908,27 @@ class RustInterp {
             }
             e9 = e9.parent;
           }
-          return derefVal(await this.eval(lv, env));
+          return derefVal(this.eval(lv, env));
         }
         if(lv.t === 'index'){
-          const arr = derefVal(await this.eval(lv.x, env));
-          const i = Math.trunc(derefVal(await this.eval(lv.i, env)));
+          const arr = derefVal(this.eval(lv.x, env));
+          const i = Math.trunc(derefVal(this.eval(lv.i, env)));
           return new RRef(() => arrGet(arr, i), (nv) => arrSet(arr, i, nv));
         }
         if(lv.t === 'field'){
-          const o = derefVal(await this.eval(lv.x, env));
+          const o = derefVal(this.eval(lv.x, env));
           if(o && o.__rsobj) return new RRef(() => o.f.get(lv.name), (nv) => o.f.set(lv.name, nv));
-          return derefVal(await this.eval(lv, env));
+          return derefVal(this.eval(lv, env));
         }
-        return await this.eval(lv, env);
+        return this.eval(lv, env);
       }
-      case 'macro': return await this.evalMacro(e, env);
-      case 'breake': { const v = e.v ? await this.eval(e.v, env) : undefined; throw new BreakSig(e.v ? v : undefined); }
+      case 'macro': return this.evalMacro(e, env);
+      case 'breake': { const v = e.v ? this.eval(e.v, env) : undefined; throw new BreakSig(e.v ? v : undefined); }
       case 'continuee': throw new ContSig();
-      case 'rete': { const v = e.v ? await this.eval(e.v, env) : undefined; throw new RetSig(e.v ? v : undefined); }
+      case 'rete': { const v = e.v ? this.eval(e.v, env) : undefined; throw new RetSig(e.v ? v : undefined); }
       case 'structlit': {
         const obj = new RSObj(e.name.split('::').pop());
-        for(const fd of e.fields) obj.f.set(fd.name, await this.eval(fd.v, env));
+        for(const fd of e.fields) obj.f.set(fd.name, this.eval(fd.v, env));
         return obj;
       }
     }
@@ -13436,34 +13943,50 @@ class RustInterp {
     return fe;
   }
 
-  async evalDerefTarget(e, env){
+   evalDerefTarget(e, env){
     // *v = x 的左值目标
     if(e.t === 'ident') return env.lookup(e.name);
     if(e.t === 'field'){
-      const x = derefVal(await this.eval(e.x, env));
+      const x = derefVal(this.eval(e.x, env));
       return x && x.__rsobj ? {__fieldcell: x, name: e.name} : null;
     }
-    return await this.eval(e, env);
+    return this.eval(e, env);
   }
 
-  async evalBin(e, env){
+   evalBin(e, env){
+    {
+      const op = e.op;
+      if(op === '+' || op === '-' || op === '*' || op === '%'){
+        const lt = e.l.t, rt = e.r.t;
+        if((lt === 'ident' || lt === 'int' || lt === 'float' || lt === 'char') && (rt === 'ident' || rt === 'int' || rt === 'float' || rt === 'char')){
+          const a = this.eval(e.l, env);
+          const b = this.eval(e.r, env);
+          if(typeof a === 'number' && typeof b === 'number' && !(op === '%' && b === 0)){
+            if(op === '+') return a + b;
+            if(op === '-') return a - b;
+            if(op === '*') return a * b;
+            return a % b;
+          }
+        }
+      }
+    }
     const op = e.op;
     if(op === '&&'){
-      if(!truthy(derefVal(await this.eval(e.l, env)))) return false;
-      return truthy(derefVal(await this.eval(e.r, env)));
+      if(!truthy(derefVal(this.eval(e.l, env)))) return false;
+      return truthy(derefVal(this.eval(e.r, env)));
     }
     if(op === '||'){
-      if(truthy(derefVal(await this.eval(e.l, env)))) return true;
-      return truthy(derefVal(await this.eval(e.r, env)));
+      if(truthy(derefVal(this.eval(e.l, env)))) return true;
+      return truthy(derefVal(this.eval(e.r, env)));
     }
     // 复合赋值
     if(['+=','-=','*=','/=','%=','&=','|=','^=','<<=','>>='].includes(op)){
-      const rv = this.applyBin(op.slice(0, -1), derefVal(await this.eval(e.r, env)));
-      await this.assignTo(e.l, rv, env);
+      const rv = this.applyBin(op.slice(0, -1), derefVal(this.eval(e.r, env)));
+      this.assignTo(e.l, rv, env);
       return undefined;
     }
-    const l = derefVal(await this.eval(e.l, env));
-    const r = derefVal(await this.eval(e.r, env));
+    const l = derefVal(this.eval(e.l, env));
+    const r = derefVal(this.eval(e.r, env));
     return this.applyBin(op, r, l);
   }
 
@@ -13503,7 +14026,7 @@ class RustInterp {
     throw new PanicSig('未知运算符 ' + op);
   }
 
-  async assignTo(lhs, val, env){
+   assignTo(lhs, val, env){
     if(lhs.t === 'ident'){
       let e9 = env;
       while(e9){
@@ -13518,7 +14041,7 @@ class RustInterp {
       return;
     }
     if(lhs.t === 'un' && lhs.op === '*'){
-      const target = await this.evalDerefTarget(lhs.e, env);
+      const target = this.evalDerefTarget(lhs.e, env);
       if(target && target.__rsref){ target.set(val); return; }
       if(target && target.__fieldcell){ target.__fieldcell.f.set(target.name, val); return; }
       const raw = derefVal(target);
@@ -13526,14 +14049,14 @@ class RustInterp {
       return;
     }
     if(lhs.t === 'index'){
-      const x = derefVal(await this.eval(lhs.x, env));
-      const i = Math.trunc(derefVal(await this.eval(lhs.i, env)));
+      const x = derefVal(this.eval(lhs.x, env));
+      const i = Math.trunc(derefVal(this.eval(lhs.i, env)));
       if(Array.isArray(x) || (x && x.__rsslice)){ arrSet(x, i, val); return; }
       if(x && x.__rsmap){ x.m.set(i, val); return; }
       return;
     }
     if(lhs.t === 'field'){
-      const x = derefVal(await this.eval(lhs.x, env));
+      const x = derefVal(this.eval(lhs.x, env));
       if(x && x.__rsobj){ x.f.set(lhs.name, val); return; }
       if(x && x.__rsenum && Array.isArray(x.data) && x.data[0] && x.data[0].__rsobj){ x.data[0].f.set(lhs.name, val); return; }
       return;
@@ -13541,10 +14064,10 @@ class RustInterp {
     throw new PanicSig('不支持的赋值目标');
   }
 
-  async evalMethod(e, env){
+   evalMethod(e, env){
     const args = [];
-    for(const a of e.args) args.push(await this.eval(a, env));
-    let x = await this.eval(e.x, env);   // 注意: 不 deref — 方法接收者保持 ref 语义
+    for(const a of e.args) args.push(this.eval(a, env));
+    let x = this.eval(e.x, env);   // 注意: 不 deref — 方法接收者保持 ref 语义
     if(x && x.__rspath){
       // Op::Add.apply(...) — 路径是变体/常量值
       const vi = this.resolveVariant(x.__rspath, args);
@@ -13570,7 +14093,7 @@ class RustInterp {
     return 'unknown';
   }
 
-  async invokeMethod(x, name, args, e){
+   invokeMethod(x, name, args, e){
     let xr = x;
     if(xr && xr.__rspath){
       const vi = this.resolveVariant(xr.__rspath, args);
@@ -13585,7 +14108,7 @@ class RustInterp {
       if(mm && mm.has(name)){
         const def = mm.get(name);
         const hasSelf = (def.params || []).some((pp) => pp.self);
-        return await this.callFn(def, hasSelf ? args : args, x && x.__rsref ? x : new RRef(() => recv, () => {}));
+        return this.callFn(def, hasSelf ? args : args, x && x.__rsref ? x : new RRef(() => recv, () => {}));
       }
     }
     // 2. 内建 (第 3 部分挂载)
@@ -13616,22 +14139,22 @@ class RustInterp {
     return String(v);
   }
 
-  async evalCall(e, env){
+   evalCall(e, env){
     let f;
     if(e.f.t === 'ident' && !e.f.name.includes('::')){
       const lv = env.lookup(e.f.name);
       const fd = lv !== undefined ? lv : this.funcs.get(e.f.name);
       f = fd !== undefined ? fd : {t: 'fnpath', name: e.f.name};
     } else {
-      f = await this.eval(e.f, env);
+      f = this.eval(e.f, env);
     }
     if(f && f.__rspath) f = {t: 'fnpath', name: f.__rspath};
     const args = [];
-    for(const a of e.args) args.push(await this.eval(a, env));
+    for(const a of e.args) args.push(this.eval(a, env));
     if(f && f.__rsclosure){
-      return await this.callClosure(f, args);
+      return this.callClosure(f, args);
     }
-    if(f && f.t === 'fn') return await this.callFn(f, args);
+    if(f && f.t === 'fn') return this.callFn(f, args);
     // 路径调用 Type::new() / variant 构造
     if(e.f.t === 'ident' || (f && f.t === 'fnpath')){
       const name = f.t === 'fnpath' ? f.name : e.f.name;
@@ -13643,7 +14166,7 @@ class RustInterp {
       if(segs.length >= 2){
         const tn = segs[0], fn = segs[segs.length - 1];
         const mm = this.methods.get(tn);
-        if(mm && mm.has(fn)) return await this.callFn(mm.get(fn), args);
+        if(mm && mm.has(fn)) return this.callFn(mm.get(fn), args);
         return this.assocNew(tn, fn, args);
       }
     }
@@ -13681,23 +14204,23 @@ class RustInterp {
     return new RSEnum(en.enum, en.variant, []);
   }
 
-  async callClosure(c, args){
+   callClosure(c, args){
     const env = new REnv(c.env);
     c.params.forEach((pn, i) => env.declare(pn, i < args.length ? args[i] : undefined));
     if(c.body.t === 'block'){
       try {
         let last = undefined;
         for(const st of c.body.stmts){
-          const r = await this.exec(st, env);
+          const r = this.exec(st, env);
           if(r && r.__val !== undefined) last = r.__val;
         }
         return last;
       } catch(e){ if(e instanceof RetSig) return e.v; throw e; }
     }
-    return await this.eval(c.body, env);
+    return this.eval(c.body, env);
   }
 
-  async evalMacro(e, env){
+   evalMacro(e, env){
     const name = e.name.split('::').pop();
     const args = e.args;
     if(name === 'println' || name === 'print'){
@@ -13705,11 +14228,11 @@ class RustInterp {
       if(args.length && args[0] && args[0].t === 'str'){
         const fmtv = args[0].v;
         const vals = [];
-        for(let i = 1; i < args.length; i++) vals.push(await this.eval(args[i], env));
+        for(let i = 1; i < args.length; i++) vals.push(this.eval(args[i], env));
         s = this.formatStr(fmtv, vals);
       } else {
         const vals = [];
-        for(const a of args) vals.push(await this.eval(a, env));
+        for(const a of args) vals.push(this.eval(a, env));
         s = vals.map((v) => this.strOf(v)).join(', ');
       }
       this.out(s + (name === 'println' ? '\n' : ''));
@@ -13718,34 +14241,34 @@ class RustInterp {
     if(name === 'format' || name === 'writeln' || name === 'write'){
       if(args.length && args[0] && args[0].t === 'str'){
         const vals = [];
-        for(let i = 1; i < args.length; i++) vals.push(await this.eval(args[i], env));
+        for(let i = 1; i < args.length; i++) vals.push(this.eval(args[i], env));
         return this.formatStr(args[0].v, vals) + (name === 'writeln' ? '\n' : '');
       }
       if(name === 'format' && args.length){
         const vals = [];
-        for(const a of args) vals.push(await this.eval(a, env));
+        for(const a of args) vals.push(this.eval(a, env));
         return vals.map((v) => this.strOf(v)).join(', ');
       }
       return null;
     }
     if(name === 'vec'){
       if(args.length === 3 && args[0] && args[1] && args[1].t === 'str' && args[1].v === ';'){
-        const v = derefVal(await this.eval(args[0], env));
-        const n = Math.trunc(derefVal(await this.eval(args[2], env)));
+        const v = derefVal(this.eval(args[0], env));
+        const n = Math.trunc(derefVal(this.eval(args[2], env)));
         return new Array(Math.max(0, n)).fill(v);
       }
       const a = [];
-      for(const it of args) a.push(await this.eval(it, env));
+      for(const it of args) a.push(this.eval(it, env));
       return a;
     }
     if(name === 'assert'){
-      const v = derefVal(await this.eval(args[0], env));
+      const v = derefVal(this.eval(args[0], env));
       if(!truthy(v)) throw new PanicSig('assertion failed');
       return null;
     }
     if(name === 'assert_eq' || name === 'assert_ne'){
-      const l = derefVal(await this.eval(args[0], env));
-      const r = derefVal(await this.eval(args[1], env));
+      const l = derefVal(this.eval(args[0], env));
+      const r = derefVal(this.eval(args[1], env));
       const eq = rustEq(l, r);
       if(name === 'assert_eq' && !eq) throw new PanicSig('assertion failed: left == right, left: ' + fmtDebug(l) + ', right: ' + fmtDebug(r));
       if(name === 'assert_ne' && eq) throw new PanicSig('assertion failed: left != right');
@@ -13753,7 +14276,7 @@ class RustInterp {
     }
     if(name === 'panic'){
       const parts = [];
-      for(const a of args) parts.push(await this.eval(a, env));
+      for(const a of args) parts.push(this.eval(a, env));
       const msg = parts.length && typeof parts[0] === 'string' ? this.formatStr(parts[0], parts.slice(1)) : 'explicit panic';
       throw new PanicSig(msg);
     }

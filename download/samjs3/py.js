@@ -1196,17 +1196,27 @@ function pyToNum(v){
 }
 
 /* ---------------- 环境 ---------------- */
+const PY_DUNDER = {'+': '__add__', '-': '__sub__', '*': '__mul__', '/': '__truediv__', '//': '__floordiv__', '%': '__mod__', '**': '__pow__', '&': '__and__', '|': '__or__', '^': '__xor__', '<<': '__lshift__', '>>': '__rshift__', '@': '__matmul__'};
+const PY_RDUNDER = {'+': '__radd__', '-': '__rsub__', '*': '__rmul__', '/': '__rtruediv__', '//': '__rfloordiv__', '%': '__rmod__', '**': '__rpow__', '@': '__rmatmul__'};
 class Env {
   constructor(parent){ this.v = new Map(); this.parent = parent; this.globals = null; this.nonlocals = null; }
   hasLocal(n){ return this.v.has(n); }
   has(n){ let e = this; while(e){ if(e.v.has(n)) return true; e = e.parent; } return false; }
   get(n){
     let e = this;
-    while(e){ if(e.v.has(n)) return e.v.get(n); e = e.parent; }
+    while(e){
+      const c = e.v.get(n);
+      if(c !== undefined || e.v.has(n)) return c;
+      e = e.parent;
+    }
     throw new PyErr('NameError', "name '" + n + "' is not defined");
   }
   setLocal(n, v){ this.v.set(n, v); }
   setGlobalAware(n, val, modEnv){
+    if(this.globals === null && this.nonlocals === null){
+      this.v.set(n, val);
+      return;
+    }
     if(this.globals && this.globals.has(n)){
       modEnv.setDeep(n, val); return;
     }
@@ -2022,18 +2032,44 @@ class Interp {
   }
 
   binop(op, a, b, line){
+    // 数值快路径: 双数字直接算 (bool 先归一, 语义与下方通用分支逐一对齐)
+    {
+      let na = a, nb = b;
+      if(typeof na === 'boolean') na = na ? 1 : 0;
+      if(typeof nb === 'boolean') nb = nb ? 1 : 0;
+      if(typeof na === 'number' && typeof nb === 'number'){
+        switch(op){
+          case '+': return na + nb;
+          case '-': return na - nb;
+          case '*': return na * nb;
+          case '/':
+            if(nb === 0) throw new PyErr('ZeroDivisionError', 'division by zero');
+            return na / nb;
+          case '//':
+            if(nb === 0) throw new PyErr('ZeroDivisionError', 'integer division or modulo by zero');
+            return Math.floor(na / nb);
+          case '%':
+            if(nb === 0) throw new PyErr('ZeroDivisionError', 'integer division or modulo by zero');
+            return ((na % nb) + nb) % nb;
+          case '**': return Math.pow(na, nb);
+          case '&': return na & nb;
+          case '|': return na | nb;
+          case '^': return na ^ nb;
+          case '<<': return na << nb;
+          case '>>': return na >> nb;
+        }
+      }
+    }
     // 自定义实例的运算符
     if(a && a.__pyinst){
-      const names = {'+': '__add__', '-': '__sub__', '*': '__mul__', '/': '__truediv__', '//': '__floordiv__', '%': '__mod__', '**': '__pow__', '&': '__and__', '|': '__or__', '^': '__xor__', '<<': '__lshift__', '>>': '__rshift__', '@': '__matmul__'};
-      const nm = names[op];
+      const nm = PY_DUNDER[op];
       if(nm){
         const f = lookupClass(a.cls, nm);
         if(f) return callValue(bindMethod(a, f), [b], {}, line);
       }
     }
     if(b && b.__pyinst){
-      const rnames = {'+': '__radd__', '-': '__rsub__', '*': '__rmul__', '/': '__rtruediv__', '//': '__rfloordiv__', '%': '__rmod__', '**': '__rpow__', '@': '__rmatmul__'};
-      const nm = rnames[op];
+      const nm = PY_RDUNDER[op];
       if(nm){
         const f = lookupClass(b.cls, nm);
         if(f) return callValue(bindMethod(b, f), [a], {}, line);

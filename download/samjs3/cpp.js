@@ -1122,7 +1122,7 @@ class CppEnv {
   constructor(parent){ this.v = new Map(); this.dtors = []; this.parent = parent; }
   cell(n, create){
     let e = this;
-    while(e){ if(e.v.has(n)) return e.v.get(n); e = e.parent; }
+    while(e){ const c = e.v.get(n); if(c !== undefined) return c; e = e.parent; }
     if(create){ const c = new Cell(undefined); this.v.set(n, c); return c; }
     return null;
   }
@@ -1173,7 +1173,7 @@ class CppInterp {
     return tok;
   }
 
-  async runTop(src){
+   runTop(src){
     let prog;
     try { prog = parseCppRaw(src, new Set()); }
     catch(e){
@@ -1208,12 +1208,12 @@ class CppInterp {
           this.funcs.set(d.name, holder);
           this.globals.declare(d.name, holder);
         } else if(d.t === 'globalvar'){
-          await this.exec(d.decl, this.globals, true);
+          this.exec(d.decl, this.globals, true);
         }
       }
       const main = this.funcs.get('main');
       if(!main) return {ok: false, code: 1, error: 'main.cpp: undefined reference to main\n'};
-      try { await this.callFunc(main, []); }
+      try { this.callFunc(main, []); }
       catch(e){
         if(e && e.__throw){
           const vd = typeof e.v === 'string' ? ' (' + e.v + ')' : '';
@@ -1375,7 +1375,7 @@ class CppInterp {
       info = info.base ? this.findClass(info.base) : null;
     }
   }
-  async runCtor(obj, ctor, args, env){
+   runCtor(obj, ctor, args, env){
     const saved = this.currentThis;
     this.currentThis = obj;
     const cenv = new CppEnv(this.globals);
@@ -1389,19 +1389,19 @@ class CppInterp {
     // 成员初始化列表(参数可见)
     for(const ini of ctor.inits || []){
       const vals = [];
-      for(const a of ini.args) vals.push(await this.eval(a, cenv));
+      for(const a of ini.args) vals.push(this.eval(a, cenv));
       if(obj.f.has(ini.name)) obj.f.get(ini.name).v = vals[0];
       else if(obj.baseObj){
         const binfo = this.findClass(obj.baseObj.clsName);
         const bc = binfo ? this.pickOverload(binfo.ctors, vals) : null;
-        if(bc) await this.runCtor(obj.baseObj, bc, vals, env);
+        if(bc) this.runCtor(obj.baseObj, bc, vals, env);
       }
     }
     try {
-      if(ctor.body) await this.execBlockSyncLike(ctor.body, cenv);
+      if(ctor.body) this.execBlockSyncLike(ctor.body, cenv);
     } finally { this.currentThis = saved; }
   }
-  async runDtor(obj){
+   runDtor(obj){
     if(!obj || !obj.__cppobj) return;
     const info = this.findClass(obj.clsName);
     if(!info) return;
@@ -1418,7 +1418,7 @@ class CppInterp {
       const savedOut = this.out, savedErr = this.errOut;
       this.out = (t) => buf.push(t);
       this.errOut = this.out;
-      try { await this.execBlockSyncLike(dtor.body, cenv); }
+      try { this.execBlockSyncLike(dtor.body, cenv); }
       catch(e){ console.error('DTOR-ERR:', e && e.message || e); }
       finally {
         this.currentThis = saved;
@@ -1431,16 +1431,16 @@ class CppInterp {
   }
 
   /* ---------- 语句 ---------- */
-  async exec(st, env, isGlobal){
+   exec(st, env, isGlobal){
     switch(st.t){
       case 'empty': return;
       case 'block': {
         const be = new CppEnv(env);
         try {
-          for(const s of st.body) await this.exec(s, be);
+          for(const s of st.body) this.exec(s, be);
         } finally {
           // 栈展开: 逆序析构局部对象
-          while(be.dtors.length) await this.runDtor(be.dtors.pop());
+          while(be.dtors.length) this.runDtor(be.dtors.pop());
         }
         return;
       }
@@ -1451,7 +1451,7 @@ class CppInterp {
             const parts = sp.name.split('::');
             const cls = this.findClass(parts[0]);
             if(cls){
-              let v0 = sp.init ? await this.eval(sp.init, env) : this.defaultOf(st.type);
+              let v0 = sp.init ? this.eval(sp.init, env) : this.defaultOf(st.type);
               cls.statics.set(parts[1], v0);
               continue;
             }
@@ -1460,21 +1460,21 @@ class CppInterp {
           if(sp.isArray && sp.init && sp.init.t === 'braceinit'){
             // C 风格数组带初始化: int arr[5] = {1, 2, 3};
             const arr2 = [];
-            for(const it of sp.init.items) arr2.push(await this.eval(it, env));
-            const n2 = sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : arr2.length;
+            for(const it of sp.init.items) arr2.push(this.eval(it, env));
+            const n2 = sp.arrSize ? this.toInt(this.eval(sp.arrSize, env)) : arr2.length;
             while(arr2.length < n2) arr2.push(this.defaultOf(st.type));
             v = arr2;
             // 标量 C 数组标记 __carray: 区别于 vector 指针的 p[0] 语义
             if(st.type && ['int','long','short','double','float','bool','char','size_t','int64_t','uint64_t','int32_t','uint32_t'].includes(st.type.name)) v.__carray = true;
           } else if(sp.init){
-            if(sp.init.t === 'ctorinit') v = await this.evalCtorInit(sp.init.args, st.type, env);
-            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array'].includes(st.type.name) ? await this.evalBraceContainer(st.type, sp.init.items, env) : await this.eval(sp.init.items[0], env);
-            else v = await this.eval(sp.init, env);
+            if(sp.init.t === 'ctorinit') v = this.evalCtorInit(sp.init.args, st.type, env);
+            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array'].includes(st.type.name) ? this.evalBraceContainer(st.type, sp.init.items, env) : this.eval(sp.init.items[0], env);
+            else v = this.eval(sp.init, env);
           } else if(sp.isArray){
-            v = new Array(sp.arrSize ? this.toInt(await this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
+            v = new Array(sp.arrSize ? this.toInt(this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
             v.__carray = true;
           } else if(st.type && !st.type.ptr && !st.type.ref && this.findClass(st.type.name)){
-            v = await this.construct(st.type.name, [], st.type);
+            v = this.construct(st.type.name, [], st.type);
           } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(st.type.name)){
             v = this.constructContainer(st.type.name, [], st.type);
           } else v = this.defaultOf(st.type);
@@ -1483,17 +1483,17 @@ class CppInterp {
         }
         return;
       }
-      case 'expr': await this.eval(st.e, env); return;
-      case 'commaexpr': { let last2 = null; for(const ce of st.exprs) last2 = await this.eval(ce, env); return; }
+      case 'expr': this.eval(st.e, env); return;
+      case 'commaexpr': { let last2 = null; for(const ce of st.exprs) last2 = this.eval(ce, env); return; }
       case 'if': {
-        if(this.truthy(await this.eval(st.cond, env))) await this.exec(st.then, env);
-        else if(st.els) await this.exec(st.els, env);
+        if(this.truthy(this.eval(st.cond, env))) this.exec(st.then, env);
+        else if(st.els) this.exec(st.els, env);
         return;
       }
       case 'while': {
         this.checkDeadline();
-        while(this.truthy(await this.eval(st.cond, env))){
-          try { await this.exec(st.body, env); }
+        while(this.truthy(this.eval(st.cond, env))){
+          try { this.exec(st.body, env); }
           catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           this.checkDeadline();
         }
@@ -1501,23 +1501,23 @@ class CppInterp {
       }
       case 'dowhile': {
         do {
-          try { await this.exec(st.body, env); }
+          try { this.exec(st.body, env); }
           catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           this.checkDeadline();
-        } while(this.truthy(await this.eval(st.cond, env)));
+        } while(this.truthy(this.eval(st.cond, env)));
         return;
       }
       case 'for': {
         const fe = new CppEnv(env);
-        if(st.init) await this.exec(st.init, fe);
+        if(st.init) this.exec(st.init, fe);
         this.checkDeadline();
-        while(st.cond === null || this.truthy(await this.eval(st.cond, fe))){
+        while(st.cond === null || this.truthy(this.eval(st.cond, fe))){
           try {
-            await this.exec(st.body, fe);
-            if(st.post) await this.eval(st.post, fe);
+            this.exec(st.body, fe);
+            if(st.post) this.eval(st.post, fe);
           } catch(e){
             if(e instanceof BreakSig) break;
-            if(e instanceof ContSig){ if(st.post) await this.eval(st.post, fe); continue; }
+            if(e instanceof ContSig){ if(st.post) this.eval(st.post, fe); continue; }
             throw e;
           }
           this.checkDeadline();
@@ -1525,13 +1525,13 @@ class CppInterp {
         return;
       }
       case 'foreach': {
-        const it = await this.eval(st.iter, env);
+        const it = this.eval(st.iter, env);
         if(Array.isArray(it)){
           for(let i = 0; i < it.length; i++){
             const fe = new CppEnv(env);
             if(st.isRef) fe.declare(st.name, new CppRef(() => it[i], (nv) => { it[i] = nv; }));
             else fe.declare(st.name, it[i]);
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
@@ -1541,7 +1541,7 @@ class CppInterp {
           for(const pair of entries){
             const fe = new CppEnv(env);
             fe.declare(st.name, new CppPair(pair[0], pair[1]));
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
@@ -1551,7 +1551,7 @@ class CppInterp {
           for(const v of vals){
             const fe = new CppEnv(env);
             fe.declare(st.name, st.isRef ? new CppRef(() => v, () => {}) : v);
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
@@ -1561,21 +1561,21 @@ class CppInterp {
             const fe = new CppEnv(env);
             if(st.isRef) throw new ThrowSig('字符串字符引用不可写');
             fe.declare(st.name, ch);
-            try { await this.exec(st.body, fe); }
+            try { this.exec(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) return; if(e instanceof ContSig) continue; throw e; }
           }
           return;
         }
         throw new ThrowSig('range-for 不支持该类型');
       }
-      case 'return': throw new RetSig(st.e ? await this.eval(st.e, env) : undefined);
+      case 'return': throw new RetSig(st.e ? this.eval(st.e, env) : undefined);
       case 'break': throw new BreakSig();
       case 'continue': throw new ContSig();
-      case 'throw': throw new ThrowSig(st.e ? await this.eval(st.e, env) : null);
+      case 'throw': throw new ThrowSig(st.e ? this.eval(st.e, env) : null);
       case 'try': {
         try {
           const tb = new CppEnv(env);
-          for(const s of st.body) await this.exec(s, tb);
+          for(const s of st.body) this.exec(s, tb);
         } catch(e){
           if(e && e.__throw){
             for(const c of st.catches){
@@ -1587,7 +1587,7 @@ class CppInterp {
                   else if(v && v.__cppobj) ce.declare(c.name, new CppRef(() => v, () => {}));
                   else ce.declare(c.name, v);
                 }
-                for(const s of c.body) await this.exec(s, ce);
+                for(const s of c.body) this.exec(s, ce);
                 return;
               }
             }
@@ -1598,19 +1598,19 @@ class CppInterp {
         return;
       }
       case 'switch': {
-        const d = await this.eval(st.disc, env);
+        const d = this.eval(st.disc, env);
         const se = new CppEnv(env);
         let started = false;
         for(const cs of st.cases){
           if(!started && cs.vals !== null){
             for(const ve of cs.vals){
-              if(this.cppEq(d, await this.eval(ve, se))){ started = true; break; }
+              if(this.cppEq(d, this.eval(ve, se))){ started = true; break; }
             }
           }
           if(!started && cs.vals === null) started = true;
           if(started){
             try {
-              for(const s of cs.body) await this.exec(s, se);
+              for(const s of cs.body) this.exec(s, se);
             } catch(e){
               if(e instanceof BreakSig) return;
               throw e; // 无 fallthrough 支持 — break 结束
@@ -1623,19 +1623,19 @@ class CppInterp {
     }
     throw new ThrowSig('未知语句: ' + st.t);
   }
-  async execBlockSyncLike(body, env){ const be = new CppEnv(env); for(const s of body) await this.exec(s, be); }
-  async evalCtorInit(args, type, env){
+   execBlockSyncLike(body, env){ const be = new CppEnv(env); for(const s of body) this.exec(s, be); }
+   evalCtorInit(args, type, env){
     const vals = [];
     for(const a of args){
       if(a.t === 'bracelit'){
         const arr = [];
-        for(const it of a.items) arr.push(await this.eval(it, env));
+        for(const it of a.items) arr.push(this.eval(it, env));
         vals.push(arr);
-      } else vals.push(await this.eval(a, env));
+      } else vals.push(this.eval(a, env));
     }
-    return await this.construct(type ? type.name : null, vals, type);
+    return this.construct(type ? type.name : null, vals, type);
   }
-  async evalBraceContainer(type, items, env){
+   evalBraceContainer(type, items, env){
     if(type.name === 'array' && type.args){
       // std::array<std::array<int, N>, M> graph{ 平铺 N*M 个值 } → 按行分块 (聚合初始化允许平铺)
       const litOf = (nd) => nd && nd.t === 'num' && isFinite(nd.v) ? nd.v : null;
@@ -1648,7 +1648,7 @@ class CppInterp {
         const rows = [];
         for(let r9 = 0; r9 < outerN; r9++){
           const row = [];
-          for(let c9 = 0; c9 < innerN; c9++) row.push(await this.eval(eff[r9 * innerN + c9], env));
+          for(let c9 = 0; c9 < innerN; c9++) row.push(this.eval(eff[r9 * innerN + c9], env));
           rows.push(row);
         }
         return rows;
@@ -1660,21 +1660,21 @@ class CppInterp {
       const targs = type.args ? type.args.filter(x => x && x.t === 'targ') : [];
       const firstTargName = targs.length && targs[0].type ? targs[0].type.name : null;
       const rowMode = firstTargName !== 'pair';
-      const evalRow = async (node) => {
+      const evalRow = (node) => {
         if(node.t === 'bracelit'){
           const row = [];
-          for(const sub of node.items) row.push(await evalRow(sub));
+          for(const sub of node.items) row.push(evalRow(sub));
           return row;
         }
-        return await this.eval(node, env);
+        return this.eval(node, env);
       };
       // 聚合层展开: g{{{1,2},{3,4}}} 的 decl 花括号内只有单个"聚合 bracelit" → 展平一层
       let effItems = items;
       if(rowMode && items.length === 1 && items[0].t === 'bracelit' && items[0].items.length && items[0].items.every(x => x.t === 'bracelit')) effItems = items[0].items;
       for(const it of effItems){
-        if(rowMode && it.t === 'bracelit' && it.items.some(x => x.t === 'bracelit')) arr.push(await evalRow(it));
+        if(rowMode && it.t === 'bracelit' && it.items.some(x => x.t === 'bracelit')) arr.push(evalRow(it));
         else {
-          const v = await this.eval(it, env);
+          const v = this.eval(it, env);
           // 单层 bracelit 行: {1,2} 按上下文区分子容器/pair
           if(rowMode && it.t === 'bracelit' && v && v.__pair) arr.push([v.first, v.second]);
           else arr.push(v);
@@ -1686,32 +1686,32 @@ class CppInterp {
     if(type.name === 'map'){
       const m = new CppMap();
       for(const it of items){
-        const pair = await this.eval(it, env);
+        const pair = this.eval(it, env);
         if(pair && pair.__pair) m.m.set(this.mapKey(pair.first), [pair.first, pair.second]);
       }
       return m;
     }
     if(type.name === 'set'){
       const s = new CppSet();
-      for(const it of items){ const v = await this.eval(it, env); s.m.set(this.mapKey(v), [v]); }
+      for(const it of items){ const v = this.eval(it, env); s.m.set(this.mapKey(v), [v]); }
       return s;
     }
-    if(type.name === 'string') return await this.eval(items[0], env);
+    if(type.name === 'string') return this.eval(items[0], env);
     return null;
   }
-  async construct(clsName, args, ty){
+   construct(clsName, args, ty){
     if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(clsName)) return this.constructContainer(clsName, args, ty);
     if(clsName === 'string') return args.length ? this.toStr(args[0]) : '';
     const info = this.findClass(clsName);
     if(info) return this.initInstance(clsName, args);
     return null;
   }
-  async initInstance(clsName, args){
+   initInstance(clsName, args){
     const info = this.findClass(clsName);
     const obj = this.newInstance(clsName, args);
     let ctor = this.pickOverload(info.ctors, args);
     if(!ctor && info.ctors.length) ctor = info.ctors[0];
-    if(ctor) await this.runCtor(obj, ctor, args, this.globals);
+    if(ctor) this.runCtor(obj, ctor, args, this.globals);
     return obj;
   }
   deepCopyValue(v){
@@ -1833,7 +1833,7 @@ class CppInterp {
   }
 
   /* ---------- 表达式 ---------- */
-  async eval(e, env){
+   eval(e, env){
     switch(e.t){
       case 'num': return e.v;
       case 'str': return e.v;
@@ -1876,18 +1876,18 @@ class CppInterp {
           // 取地址 → 引用; 非变量左值(如 &vec)求值后包 Cell
           const addr = this.evalAddressable(e.e, env);
           if(addr && addr.__ref) return addr;
-          const rv = await this.eval(e.e, env);
+          const rv = this.eval(e.e, env);
           const rc = new Cell(rv);
           return new CppRef(() => rc.v, (nv) => { rc.v = nv; });
         }
         if(e.op === '*'){
-          const v = derefRef(await this.eval(e.e, env));
+          const v = derefRef(this.eval(e.e, env));
           if(v && v.__iter) return v.v[v.pos];
           if(v && v.__ref) return v.get();
           if(v && v.__boxed) return v.cell.v;
           return v;
         }
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         if(e.op === '!') return !this.truthy(v);
         if(e.op === '-') return -v;
         if(e.op === '+') return v;
@@ -1895,32 +1895,32 @@ class CppInterp {
         return v;
       }
       case 'pre': {
-        const cur = await this.eval(e.e, env);
+        const cur = this.eval(e.e, env);
         const nv = this.numAdd(cur, e.op === '++' ? 1 : -1);
-        await this.assignTo(e.e, nv, env);
+        this.assignTo(e.e, nv, env);
         return nv;
       }
       case 'post': {
-        const cur = await this.eval(e.e, env);
+        const cur = this.eval(e.e, env);
         const nv = this.numAdd(cur, e.op === '++' ? 1 : -1);
-        await this.assignTo(e.e, nv, env);
+        this.assignTo(e.e, nv, env);
         return cur;
       }
       case 'assign': {
-        let v = await this.eval(e.r, env);
+        let v = this.eval(e.r, env);
         if(e.op !== '='){
-          const cur = await this.eval(e.l, env);
+          const cur = this.eval(e.l, env);
           v = this.binopRaw(e.op.slice(0, -1), cur, v);
         }
-        await this.assignTo(e.l, v, env);
+        this.assignTo(e.l, v, env);
         return v;
       }
-      case 'ternary': return this.truthy(await this.eval(e.c, env)) ? await this.eval(e.a, env) : await this.eval(e.b, env);
+      case 'ternary': return this.truthy(this.eval(e.c, env)) ? this.eval(e.a, env) : this.eval(e.b, env);
       case 'call': return this.evalCall(e, env);
       case 'index': {
-        let xr = await this.eval(e.x, env);
+        let xr = this.eval(e.x, env);
         // 指针参数: 指向容器对象时 arr[0] 即 *arr; 指向裸 C 数组时 arr[0] 即首元素
-        if(xr && xr.__ref && this.toInt(await this.eval(e.i, env)) === 0){
+        if(xr && xr.__ref && this.toInt(this.eval(e.i, env)) === 0){
           const derefed = xr.get();
           // 指向容器(vector/map/set/对象)的指针: p[0] 即 *p; 指向 C 数组(int* + new[])的指针: p[0] 即首元素
           if(derefed && (Array.isArray(derefed) && !derefed.__carray || derefed.__cppmap || derefed.__cppset || (derefed.__cppobj && !derefed.__carray))) return derefed;
@@ -1928,7 +1928,7 @@ class CppInterp {
         let x = derefRef(xr);
         let dd2 = 0;
         while(x && x.__ref && x.__ptrflag && dd2++ < 4) x = derefRef(x); // 指针参数 ref 链产物
-        const rawKey2 = await this.eval(e.i, env);
+        const rawKey2 = this.eval(e.i, env);
         const i = x && x.__cppmap ? rawKey2 : this.toInt(rawKey2);
         if(Array.isArray(x)){
           if(i < 0 || i >= x.length){
@@ -1954,8 +1954,8 @@ class CppInterp {
         throw new ThrowSig('该类型不支持下标 (实际类型: ' + (x === null ? 'null' : x === undefined ? 'undefined' : Array.isArray(x) ? 'array' : x.__cppbox ? 'boxed' : x.__ref ? 'ref' : x.__ptrarith ? 'ptrarith' : typeof x) + (x && x.constructor ? '/' + x.constructor.name : '') + ' inner=' + (inner2 === null ? 'null' : Array.isArray(inner2) ? 'array(' + inner2.length + ')' : typeof inner2 + (inner2 && typeof inner2 === 'object' ? ':' + Object.keys(inner2).slice(0, 6).join(',') + (inner2.__carray ? ' CARRAY' : '') : '')) + ')'); }
       }
       case 'member': {
-        if(e.scope) return await this.memberScoped(e, env);
-        const raw = await this.eval(e.x, env);
+        if(e.scope) return this.memberScoped(e, env);
+        const raw = this.eval(e.x, env);
         const obj = derefRef(raw);
         return this.memberValue(obj, e.name);
       }
@@ -1964,16 +1964,16 @@ class CppInterp {
       }
       case 'new': {
         const vals = [];
-        for(const a of e.args) vals.push(await this.eval(a, env));
+        for(const a of e.args) vals.push(this.eval(a, env));
         const tn = e.type && e.type.name;
         if(tn && ['int','long','short','double','float','bool','char'].includes(tn)){
           return new CppBoxed(new Cell(vals.length ? vals[0] : this.defaultOf(e.type)));
         }
         if(e.type && e.type.ptr){ /* new T → 指针语义用 Boxed */ return new CppBoxed(new Cell(this.construct(tn, vals))); }
-        return await this.construct(tn, vals);
+        return this.construct(tn, vals);
       }
       case 'newarr': {
-        const n = this.toInt(await this.eval(e.size, env));
+        const n = this.toInt(this.eval(e.size, env));
         const tn = e.type && e.type.name;
         if(tn === 'char') return new Array(n).fill('\0').map(() => '\0');
         const raw2 = new Array(n).fill(this.defaultOf(e.type));
@@ -1981,19 +1981,19 @@ class CppInterp {
         return raw2;
       }
       case 'delete': {
-        const p = await this.eval(e.e, env);
+        const p = this.eval(e.e, env);
         if(p && p.__boxed){ if(p.cell.v && p.cell.v.__cppobj) this.runDtor(p.cell.v); p.cell.v = null; return; }
-        if(p && p.__cppobj) await this.runDtor(p);
+        if(p && p.__cppobj) this.runDtor(p);
         return;
       }
       case 'sizeof': {
         if(e.type) return 4;
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         if(Array.isArray(v)) return v.length * 4;
         return 4;
       }
       case 'cast': {
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         return this.convertTo(v, e.type);
       }
       case 'convert': {
@@ -2002,14 +2002,14 @@ class CppInterp {
           const ctorCell = env.cell(e.type.name);
           if(ctorCell && ctorCell.v && ctorCell.v.__native){
             const args4 = [];
-            for(const a of e.e.args) args4.push(await this.eval(a, env));
+            for(const a of e.e.args) args4.push(this.eval(a, env));
             return this.callValue(ctorCell.v, args4);
           }
           const vals3 = [];
-          for(const a of e.e.args) vals3.push(await this.eval(a, env));
+          for(const a of e.e.args) vals3.push(this.eval(a, env));
           return this.convertTo(vals3[0], e.type);
         }
-        const v = await this.eval(e.e, env);
+        const v = this.eval(e.e, env);
         return this.convertTo(v, e.type);
       }
       case 'braceinit': {
@@ -2017,29 +2017,46 @@ class CppInterp {
       }
       case 'bracelit': {
         const vals2 = [];
-        for(const it of e.items) vals2.push(await this.eval(it, env));
+        for(const it of e.items) vals2.push(this.eval(it, env));
         if(vals2.length === 2) return new CppPair(vals2[0], vals2[1]);
         if(vals2.length === 1) return vals2[0];
         return vals2;
       }
       case 'typeexpr': return this.defaultOf(e.ty);
-      case 'throwexpr': throw new ThrowSig(await this.eval(e.e, env));
+      case 'throwexpr': throw new ThrowSig(this.eval(e.e, env));
     }
     throw new ThrowSig('未知表达式: ' + e.t);
   }
 
-  async evalBin(e, env){
+   evalBin(e, env){
+    {
+      const op = e.op;
+      if(op === '+' || op === '-' || op === '*' || op === '%'){
+        const lt = e.l.t, rt = e.r.t;
+        if((lt === 'ident' || lt === 'int' || lt === 'float' || lt === 'char') && (rt === 'ident' || rt === 'int' || rt === 'float' || rt === 'char')){
+          const a = this.eval(e.l, env);
+          const b = this.eval(e.r, env);
+          if(typeof a === 'number' && typeof b === 'number' && !(op === '%' && b === 0)){
+            if(op === '+') return a + b;
+            if(op === '-') return a - b;
+            if(op === '*') return a * b;
+            return a % b;
+          }
+          /* 非数值或除零: 落回通用路径 (子表达式纯, 重算安全) */
+        }
+      }
+    }
     const op = e.op;
     if(op === '&&'){
-      if(!this.truthy(await this.eval(e.l, env))) return false;
-      return this.truthy(await this.eval(e.r, env));
+      if(!this.truthy(this.eval(e.l, env))) return false;
+      return this.truthy(this.eval(e.r, env));
     }
     if(op === '||'){
-      if(this.truthy(await this.eval(e.l, env))) return true;
-      return this.truthy(await this.eval(e.r, env));
+      if(this.truthy(this.eval(e.l, env))) return true;
+      return this.truthy(this.eval(e.r, env));
     }
-    const l = await this.eval(e.l, env);
-    const r = await this.eval(e.r, env);
+    const l = this.eval(e.l, env);
+    const r = this.eval(e.r, env);
     // ostream 链
     if(op === '<<' && l && l.__ostream !== undefined){
       this.streamWrite(l, r);
@@ -2188,7 +2205,7 @@ class CppInterp {
     return null; // 其它左值由调用方处理
   }
 
-  async assignTo(lhs, val, env){
+   assignTo(lhs, val, env){
     if(lhs.t === 'ident'){
       const c = env.cell(lhs.name, true);
       const cur = c.v;
@@ -2197,17 +2214,17 @@ class CppInterp {
       return;
     }
     if(lhs.t === 'un' && lhs.op === '*'){
-      const p = await this.eval(lhs.e, env);
+      const p = this.eval(lhs.e, env);
       if(p && p.__iter){ p.v[p.pos] = val; return; }
       if(p && p.__boxed){ p.cell.v = val; return; }
       if(p && p.__ref){ p.set(val); return; }
       throw new ThrowSig('无效的解引用赋值');
     }
     if(lhs.t === 'index'){
-      let x = derefRef(await this.eval(lhs.x, env));
+      let x = derefRef(this.eval(lhs.x, env));
         let dd3 = 0;
         while(x && x.__ref && x.__ptrflag && dd3++ < 4) x = derefRef(x);
-      const rawKey = await this.eval(lhs.i, env);
+      const rawKey = this.eval(lhs.i, env);
       const i = x && x.__cppmap ? rawKey : this.toInt(rawKey);
       if(Array.isArray(x)){
         if(i < 0 || i >= x.length){
@@ -2227,7 +2244,7 @@ class CppInterp {
       throw new ThrowSig('该类型不支持下标赋值');
     }
     if(lhs.t === 'member'){
-      const raw = await this.eval(lhs.x, env);
+      const raw = this.eval(lhs.x, env);
       const obj = derefRef(raw);
       if(obj && obj.__cppobj){
         if(obj.f.has(lhs.name)){ obj.f.get(lhs.name).v = val; return; }
@@ -2242,7 +2259,7 @@ class CppInterp {
     throw new ThrowSig('无法赋值到该表达式');
   }
 
-  async memberScoped(e, env){
+   memberScoped(e, env){
     // e.x 是 numeric_limits<int64_t> 之类的 typeexpr/convert 链
     const raw = e.x;
     if(raw && (raw.t === 'typeexpr' || raw.t === 'convert' || raw.t === 'ident') && e.name && e.scope){
@@ -2253,7 +2270,7 @@ class CppInterp {
         if(e.name === 'min') return new CppNative('min', () => tn === 'int' ? -2147483648 : -Number.MAX_SAFE_INTEGER);
       }
     }
-    const obj = await this.eval(raw, env);
+    const obj = this.eval(raw, env);
     return this.memberValue(obj, e.name);
   }
   memberValue(obj, name){
@@ -2310,7 +2327,7 @@ class CppInterp {
     const n2 = parseFloat(x);
     return isNaN(n2) ? 0 : n2;
   }
-  async evalCall(e, env){
+   evalCall(e, env){
     let f;
     if(e.f && e.f.t === 'ident' && !e.f.name.includes('::') && !e.f.stdq && this.nsPrefix){
       // 命名空间内裸调用: s::p::f 体里的 reverse → 先找 s::p::reverse (C++ 作用域查找; 局部变量除外)
@@ -2319,11 +2336,11 @@ class CppInterp {
       const qn = this.nsPrefix + '::' + e.f.name;
       const qc = this.globals.cell(qn);
       if(qc && !hasLocal) f = qc.v;
-      else f = await this.eval(e.f, env);
+      else f = this.eval(e.f, env);
     } else if(e.f && e.f.t === 'ident' && e.f.name.includes('::') && this.nsPrefix && !this.globals.cell(e.f.name)){
-      try { f = await this.eval(e.f, env); }
+      try { f = this.eval(e.f, env); }
       catch(e9){ if(e9 && e9.__cnameerr) f = null; else throw e9; }
-    } else f = await this.eval(e.f, env);
+    } else f = this.eval(e.f, env);
     if(!f && e.f && e.f.t === 'ident' && e.f.name.includes('::') && this.nsPrefix && !this.globals.cell(e.f.name)){
       // ns 内限定调用相对解析: sorting 体内 selection_sort_recursive::findMinIndex → sorting::selection_sort_recursive::...
       const qn9 = this.nsPrefix + '::' + e.f.name;
@@ -2347,19 +2364,19 @@ class CppInterp {
       }
       if(a.t === 'index'){
         // 下标左值 → 引用 (swap(v[i], v[j]) 等); 指针参数 ref 链(arr→ref→容器)先彻底解包
-        let x = derefRef(await this.eval(a.x, env));
+        let x = derefRef(this.eval(a.x, env));
         let ddI9 = 0;
         while(x && x.__ref && x.__ptrflag && ddI9++ < 4) x = derefRef(x);
-        const rawKey = await this.eval(a.i, env);
+        const rawKey = this.eval(a.i, env);
         const i = x && x.__cppmap ? rawKey : this.toInt(rawKey);
         if(Array.isArray(x)){ args.push(new CppRef(() => x[i], (nv) => { x[i] = nv; })); continue; }
         if(typeof x === 'string'){ args.push(new CppRef(() => x[i], () => {})); continue; }
         if(x && x.__cppmap){ args.push(new CppRef(() => { const h = this.mapKey(i); if(!x.m.has(h)) x.m.set(h, [i, this.defaultOf(this.mapValueType(x))]); return x.m.get(h)[1]; }, (nv) => { x.m.set(this.mapKey(i), [i, nv]); })); continue; }
-        args.push(await this.eval(a, env));
+        args.push(this.eval(a, env));
         continue;
       }
       if(a.t === 'member'){
-        let obj = derefRef(await this.eval(a.x, env));
+        let obj = derefRef(this.eval(a.x, env));
         let ddM9 = 0;
         while(obj && obj.__ref && obj.__ptrflag && ddM9++ < 4) obj = derefRef(obj);
         if(obj && obj.__cppobj && obj.f.has(a.name)){
@@ -2367,17 +2384,17 @@ class CppInterp {
           args.push(new CppRef(() => cell.v, (nv) => { cell.v = nv; }));
           continue;
         }
-        const sv = await this.eval(a, env);
+        const sv = this.eval(a, env);
         args.push(sv);
         continue;
       }
-      args.push(await this.eval(a, env));
+      args.push(this.eval(a, env));
     }
     // getline(cin, s) — s 需要引用语义
     if(f && f.__native && f.name === 'getline' && e.args[1]){
       const line = this.readLine();
       if(line === null){ const e2 = new Error('getline: 输入已结束'); e2.__throw = true; throw e2; }
-      await this.assignTo(e.args[1], line, env);
+      this.assignTo(e.args[1], line, env);
       return e.args[0] && e.args[0].t === 'ident' ? env.get(e.args[0].name) : args[0];
     }
     return this.callValue(f, args);
@@ -2431,7 +2448,7 @@ class CppInterp {
       throw e2;
     }
   }
-  async callFunc(f, args){
+   callFunc(f, args){
     if(this.depth > 800){ const e2 = new Error('stack overflow (递归过深)'); e2.__throw = true; throw e2; }
     this.depth++;
     const prevNs = this.nsPrefix;
@@ -2466,17 +2483,17 @@ class CppInterp {
       }
       this.bindNTTP(f, args, env);
       try {
-        for(const s of f.body || []) await this.exec(s, env);
+        for(const s of f.body || []) this.exec(s, env);
         return undefined;
       } catch(e2){
         if(e2 instanceof RetSig) return e2.v;
         throw e2;
       } finally {
-        while(env.dtors.length) await this.runDtor(env.dtors.pop());
+        while(env.dtors.length) this.runDtor(env.dtors.pop());
       }
     } finally { this.depth--; this.nsPrefix = prevNs; }
   }
-  async callValue(f, args){
+   callValue(f, args){
     // 注意: 不在此处解包 __argcell — 引用形参需要它绑定实参单元格
     if(f && f.__bound){
       const m = f.method;
@@ -2516,13 +2533,13 @@ class CppInterp {
         }
         this.bindNTTP(f, args, env);
         try {
-          for(const s of f.body || []) await this.exec(s, env);
+          for(const s of f.body || []) this.exec(s, env);
           return undefined;
         } catch(e2){
           if(e2 instanceof RetSig) return e2.v;
           throw e2;
         } finally {
-          while(env.dtors.length) await this.runDtor(env.dtors.pop());
+          while(env.dtors.length) this.runDtor(env.dtors.pop());
         }
       } finally { this.depth--; this.nsPrefix = prevNs; }
     }
@@ -2531,11 +2548,11 @@ class CppInterp {
       catch(e3){ if(e3 && e3.__throw && !e3.__nativename){ e3.__nativename = f.name; e3.stack = new Error().stack; } throw e3; }
     }
     if(f && f.__classref){
-      return await this.construct(f.__classref, args);
+      return this.construct(f.__classref, args);
     }
     throw new ThrowSig('调用了不可调用的值 (' + this.cppTypeName(f) + ')');
   }
-  async invokeMethod(obj, m, args){
+   invokeMethod(obj, m, args){
     if(args && args.some(a => a && a.__argcell)) args = args.map(a => this.unwrapArg(a));
     if(m.isPure){ const e2 = new Error('pure virtual method call'); e2.__throw = true; throw e2; }
     if(!m.body) return undefined;
@@ -2544,7 +2561,7 @@ class CppInterp {
       let ai = 0;
       for(const pp of m.params || []){ cenv.declare(pp.name || 'arg' + ai, args[ai]); ai++; }
       try {
-        for(const s of m.body) await this.exec(s, cenv);
+        for(const s of m.body) this.exec(s, cenv);
         return undefined;
       } catch(e2){ if(e2 instanceof RetSig) return e2.v; throw e2; }
     }
@@ -2567,15 +2584,15 @@ class CppInterp {
     }
     try {
       const self = this;
-      return await (async () => {
+      return (() => {
         try {
-          for(const s of m.body) await self.exec(s, cenv);
+          for(const s of m.body) self.exec(s, cenv);
           return undefined;
         } catch(e2){
           if(e2 instanceof RetSig) return e2.v;
           throw e2;
         } finally {
-          while(cenv.dtors.length) await self.runDtor(cenv.dtors.pop());
+          while(cenv.dtors.length) self.runDtor(cenv.dtors.pop());
         }
       })();
     } finally { this.currentThis = saved; }
@@ -2658,19 +2675,19 @@ class CppInterp {
     if(x && x.__cppmap) return '{' + [...x.m.values()].map(p => this.fmtStream(p[0], stream) + ': ' + this.fmtStream(p[1], stream)).join(', ') + '}';
     return String(x);
   }
-  async streamRead(cin, target, targetExpr, env){
+   streamRead(cin, target, targetExpr, env){
     const tok = this.readToken();
     if(tok === null){
       // C++11 语义: 提取失败置 0 (cin 进入 fail 态), 不抛出
-      try { await this.assignTo(targetExpr, 0, env); } catch(e3) {}
+      try { this.assignTo(targetExpr, 0, env); } catch(e3) {}
       return cin;
     }
-    const cur = derefRef(await this.eval(targetExpr, env));
+    const cur = derefRef(this.eval(targetExpr, env));
     let v = tok;
     if(isNum(cur)) v = /^-?\d+$/.test(tok) ? parseInt(tok, 10) : parseFloat(tok);
     if(typeof cur === 'boolean') v = tok === '1' || tok === 'true';
     if(cur && cur.__cppobj) v = tok; // string 对象
-    await this.assignTo(targetExpr, v, env);
+    this.assignTo(targetExpr, v, env);
     return cin;
   }
 

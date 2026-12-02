@@ -1020,7 +1020,7 @@ class RustInterp {
     return s;
   }
 
-  async runTop(src){
+   runTop(src){
     let prog;
     try { prog = rustParse(src); }
     catch(e){
@@ -1052,7 +1052,7 @@ class RustInterp {
       }
       const main = this.funcs.get('main');
       if(main){
-        await this.callFn(main, []);
+        this.callFn(main, []);
       }
       return {ok: true, code: 0};
     } catch(e){
@@ -1066,7 +1066,7 @@ class RustInterp {
     }
   }
 
-  async callFn(def, args, thisVal){
+   callFn(def, args, thisVal){
     if(this.depth > 900){ throw new PanicSig('stack overflow (递归过深)'); }
     this.depth++;
     try {
@@ -1089,7 +1089,7 @@ class RustInterp {
       try {
         let last = undefined;
         for(const st of def.body ? def.body.stmts : []){
-          const r = await this.exec(st, env);
+          const r = this.exec(st, env);
           if(r && r.__val !== undefined) last = r.__val;
         }
         return last;
@@ -1101,27 +1101,27 @@ class RustInterp {
   }
 
   /* 执行语句; 返回 {__val} 表示块值 (exprval) */
-  async exec(st, env){
+   exec(st, env){
     this.checkDeadline();
     switch(st.t){
       case 'empty': return undefined;
       case 'let': {
-        let v = st.init ? await this.eval(st.init, env) : null;
+        let v = st.init ? this.eval(st.init, env) : null;
         if(v && v.__rsref) v = v;  // 绑定保留引用 (move 语义忽略)
         this.bindPattern(st.pat, v, env);
         return undefined;
       }
-      case 'exprst': await this.eval(st.e, env); return undefined;
+      case 'exprst': this.eval(st.e, env); return undefined;
       case 'exprval': {
-        const v = await this.eval(st.e, env);
+        const v = this.eval(st.e, env);
         return {__val: v};
       }
       case 'return': {
-        const v = st.v ? await this.eval(st.v, env) : (st.v === null ? undefined : undefined);
+        const v = st.v ? this.eval(st.v, env) : (st.v === null ? undefined : undefined);
         throw new RetSig(st.v ? v : undefined);
       }
       case 'break': {
-        const v = st.v ? await this.eval(st.v, env) : undefined;
+        const v = st.v ? this.eval(st.v, env) : undefined;
         throw new BreakSig(st.v ? v : undefined);
       }
       case 'continue': throw new ContSig();
@@ -1130,14 +1130,14 @@ class RustInterp {
           this.checkDeadline();
           let go;
           if(st.letp){
-            const d = await this.eval(st.cond, env);
+            const d = this.eval(st.cond, env);
             const b = this.matchPattern(st.letp, derefVal(d));
             if(!b) break;
             for(const [k, v] of b) env.declare(k, v);
             go = true;
-          } else go = truthy(derefVal(await this.eval(st.cond, env)));
+          } else go = truthy(derefVal(this.eval(st.cond, env)));
           if(!go) break;
-          try { await this.execBody(st.body, env); }
+          try { this.execBody(st.body, env); }
           catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
         }
         return undefined;
@@ -1145,7 +1145,7 @@ class RustInterp {
       case 'loop': {
         while(true){
           this.checkDeadline();
-          try { await this.execBody(st.body, env); }
+          try { this.execBody(st.body, env); }
           catch(e){
             if(e instanceof BreakSig) return undefined;
             if(e instanceof ContSig) continue;
@@ -1154,7 +1154,7 @@ class RustInterp {
         }
       }
       case 'for': {
-        const it0 = derefVal(await this.eval(st.iter, env));
+        const it0 = derefVal(this.eval(st.iter, env));
         // 数组/切片 → 元素引用绑定 (for v in arr { *v = x } 写穿)
         if(Array.isArray(it0) || (it0 && it0.__rsslice)){
           const n = arrLen(it0);
@@ -1166,7 +1166,7 @@ class RustInterp {
             );
             const fe = new REnv(env);
             this.bindPattern(st.pat, elemRef, fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -1177,7 +1177,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, i, fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -1187,7 +1187,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, it0.a[it0.i++], fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -1197,7 +1197,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, ch, fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -1207,7 +1207,7 @@ class RustInterp {
             this.checkDeadline();
             const fe = new REnv(env);
             this.bindPattern(st.pat, new RTuple([this.unmapKey(k), v]), fe);
-            try { await this.execBody(st.body, fe); }
+            try { this.execBody(st.body, fe); }
             catch(e){ if(e instanceof BreakSig) break; if(e instanceof ContSig) continue; throw e; }
           }
           return undefined;
@@ -1216,42 +1216,42 @@ class RustInterp {
       }
       case 'if': {
         if(st.letp){
-          const d = derefVal(await this.eval(st.cond, env));
+          const d = derefVal(this.eval(st.cond, env));
           const b = this.matchPattern(st.letp, d);
           if(b){
             const fe = new REnv(env);
             for(const [k, v] of b) fe.declare(k, v);
-            const r = await this.execBody(st.then, fe);
+            const r = this.execBody(st.then, fe);
             if(r && r.__val !== undefined) return r;
             return undefined;
           }
-          if(st.els) return await this.exec(st.els, env);
+          if(st.els) return this.exec(st.els, env);
           return undefined;
         }
-        if(truthy(derefVal(await this.eval(st.cond, env)))){
-          const r = await this.execBody(st.then, env);
+        if(truthy(derefVal(this.eval(st.cond, env)))){
+          const r = this.execBody(st.then, env);
           if(r && r.__val !== undefined) return r;
           return undefined;
         }
         if(st.els){
-          const r = await this.exec(st.els, env);
+          const r = this.exec(st.els, env);
           if(r && r.__val !== undefined) return r;
           return undefined;
         }
         return undefined;
       }
       case 'block': {
-        return await this.execBody(st, env);
+        return this.execBody(st, env);
       }
     }
     return undefined;
   }
 
-  async execBody(block, penv){
+   execBody(block, penv){
     const env = new REnv(penv);
     let last = undefined;
     for(const st of block.stmts){
-      const r = await this.exec(st, env);
+      const r = this.exec(st, env);
       if(r && r.__val !== undefined) last = r.__val;
     }
     return last === undefined ? undefined : {__val: last};
@@ -1337,7 +1337,7 @@ class RustInterp {
   }
 
   /* ---- 表达式求值 ---- */
-  async eval(e, env){
+   eval(e, env){
     switch(e.t){
       case 'num': return e.v;
       case 'str': return e.v;
@@ -1358,55 +1358,55 @@ class RustInterp {
         throw new PanicSig('未定义的标识符: ' + e.name);
       }
       case 'un': {
-        if(e.op === '-'){ const v = derefVal(await this.eval(e.e, env)); return -v; }
-        if(e.op === '!'){ const v = derefVal(await this.eval(e.e, env)); return !truthy(v); }
+        if(e.op === '-'){ const v = derefVal(this.eval(e.e, env)); return -v; }
+        if(e.op === '!'){ const v = derefVal(this.eval(e.e, env)); return !truthy(v); }
         if(e.op === '*'){
           // 解引用: 读
-          const target = await this.evalDerefTarget(e.e, env);
+          const target = this.evalDerefTarget(e.e, env);
           if(target && target.__rsref) return target.get();
-          return derefVal(await this.eval(e.e, env));
+          return derefVal(this.eval(e.e, env));
         }
-        if(e.op === '&') return await this.eval(e.e, env);  // 引用透明
+        if(e.op === '&') return this.eval(e.e, env);  // 引用透明
         return undefined;
       }
-      case 'bin': return await this.evalBin(e, env);
+      case 'bin': return this.evalBin(e, env);
       case 'assignexpr': {
-        const rv0 = derefVal(await this.eval(e.r, env));
-        if(e.op === '='){ await this.assignTo(e.l, rv0, env); return null; }
-        const cur = derefVal(await this.eval(e.l, env));
+        const rv0 = derefVal(this.eval(e.r, env));
+        if(e.op === '='){ this.assignTo(e.l, rv0, env); return null; }
+        const cur = derefVal(this.eval(e.l, env));
         const nv0 = this.applyBin(e.op.slice(0, -1), rv0, cur);
-        await this.assignTo(e.l, nv0, env);
+        this.assignTo(e.l, nv0, env);
         return null;
       }
-      case 'cast': return derefVal(await this.eval(e.e, env));  // 数值转换宽容
+      case 'cast': return derefVal(this.eval(e.e, env));  // 数值转换宽容
       case 'tuple': {
         const items = [];
-        for(const it of e.items) items.push(await this.eval(it, env));
+        for(const it of e.items) items.push(this.eval(it, env));
         return new RTuple(items);
       }
       case 'arraylit': {
         const a = [];
-        for(const it of e.items) a.push(await this.eval(it, env));
+        for(const it of e.items) a.push(this.eval(it, env));
         return a;
       }
       case 'arrayfill': {
-        const v = await this.eval(e.v, env);
-        const n = await this.eval(e.n, env);
+        const v = this.eval(e.v, env);
+        const n = this.eval(e.n, env);
         return new Array(Math.max(0, Math.trunc(n))).fill(v);
       }
       case 'range': {
-        const from = e.from ? derefVal(await this.eval(e.from, env)) : 0;
-        const to = e.to ? derefVal(await this.eval(e.to, env)) : null;
+        const from = e.from ? derefVal(this.eval(e.from, env)) : 0;
+        const to = e.to ? derefVal(this.eval(e.to, env)) : null;
         return new RRange(from, to, !!e.incl);
       }
       case 'index': {
-        const x = derefVal(await this.eval(e.x, env));
+        const x = derefVal(this.eval(e.x, env));
         if(x && x.__rsmap){
-          const k0 = derefVal(await this.eval(e.i, env));
+          const k0 = derefVal(this.eval(e.i, env));
           const kk = this.mapKey(k0);
           return x.m.has(kk) ? x.m.get(kk) : null;
         }
-        const i = Math.trunc(derefVal(await this.eval(e.i, env)));
+        const i = Math.trunc(derefVal(this.eval(e.i, env)));
         if(Array.isArray(x) || (x && x.__rsslice)){
           if(i < 0 || i >= arrLen(x)) throw new PanicSig('index out of bounds: the len is ' + arrLen(x) + ' but the index is ' + i);
           return arrGet(x, i);
@@ -1415,9 +1415,9 @@ class RustInterp {
         return undefined;
       }
       case 'slice': {
-        const x = derefVal(await this.eval(e.x, env));
-        const from = e.from ? Math.trunc(derefVal(await this.eval(e.from, env))) : null;
-        const to = e.to ? Math.trunc(derefVal(await this.eval(e.to, env))) : null;
+        const x = derefVal(this.eval(e.x, env));
+        const from = e.from ? Math.trunc(derefVal(this.eval(e.from, env))) : null;
+        const to = e.to ? Math.trunc(derefVal(this.eval(e.to, env))) : null;
         if(Array.isArray(x) || (x && x.__rsslice)) return makeSlice(x, from, to);
         if(typeof x === 'string'){
           const f0 = from === null ? 0 : from, t0 = to === null ? x.length : to;
@@ -1426,31 +1426,31 @@ class RustInterp {
         throw new PanicSig('类型不可切片');
       }
       case 'field': {
-        const x = derefVal(await this.eval(e.x, env));
+        const x = derefVal(this.eval(e.x, env));
         if(x && x.__rsobj) return x.f.get(e.name);
         if(x && x.__rstuple) return x.items[Number(e.name)];
         if(x && x.__rsenum && Array.isArray(x.data) && x.data[0] && x.data[0].__rsobj) return x.data[0].f.get(e.name);
         return undefined;
       }
-      case 'method': return await this.evalMethod(e, env);
-      case 'call': return await this.evalCall(e, env);
+      case 'method': return this.evalMethod(e, env);
+      case 'call': return this.evalCall(e, env);
       case 'if': {
-        const r = await this.exec(e, env);   // if 复用语句执行 (块值)
+        const r = this.exec(e, env);   // if 复用语句执行 (块值)
         return r && r.__val !== undefined ? r.__val : null;
       }
       case 'match': {
-        const d = derefVal(await this.eval(e.disc, env));
+        const d = derefVal(this.eval(e.disc, env));
         for(const arm of e.arms){
           for(const pat of arm.pats){
             const b = this.matchPattern(pat, d);
             if(b === null) continue;
-            if(arm.guard && !truthy(derefVal(await this.eval(arm.guard, this.bindEnv(b, env))))) continue;
+            if(arm.guard && !truthy(derefVal(this.eval(arm.guard, this.bindEnv(b, env))))) continue;
             const fe = this.bindEnv(b, env);
             if(arm.body.t === 'block'){
-              const r = await this.execBody(arm.body, fe);
+              const r = this.execBody(arm.body, fe);
               return r && r.__val !== undefined ? r.__val : null;
             }
-            return await this.eval(arm.body, fe);
+            return this.eval(arm.body, fe);
           }
         }
         throw new PanicSig('没有任何分支匹配成功');
@@ -1459,7 +1459,7 @@ class RustInterp {
       case 'loopexpr': {
         while(true){
           this.checkDeadline();
-          try { await this.execBody(e.body, env); }
+          try { this.execBody(e.body, env); }
           catch(ex){
             if(ex instanceof BreakSig) return ex.v !== undefined ? ex.v : null;
             if(ex instanceof ContSig) continue;
@@ -1468,12 +1468,12 @@ class RustInterp {
         }
       }
       case 'block': {
-        const r = await this.execBody(e, env);
+        const r = this.execBody(e, env);
         return r && r.__val !== undefined ? r.__val : null;
       }
       case 'try': {
         // expr? — Option/Result 传播
-        const v = derefVal(await this.eval(e.e, env));
+        const v = derefVal(this.eval(e.e, env));
         if(v && v.__rsenum){
           if(v.enum === 'Option') return v.variant === 'Some' ? v.data[0] : throwEarlyReturn(null, this);
           if(v.enum === 'Result'){
@@ -1496,27 +1496,27 @@ class RustInterp {
             }
             e9 = e9.parent;
           }
-          return derefVal(await this.eval(lv, env));
+          return derefVal(this.eval(lv, env));
         }
         if(lv.t === 'index'){
-          const arr = derefVal(await this.eval(lv.x, env));
-          const i = Math.trunc(derefVal(await this.eval(lv.i, env)));
+          const arr = derefVal(this.eval(lv.x, env));
+          const i = Math.trunc(derefVal(this.eval(lv.i, env)));
           return new RRef(() => arrGet(arr, i), (nv) => arrSet(arr, i, nv));
         }
         if(lv.t === 'field'){
-          const o = derefVal(await this.eval(lv.x, env));
+          const o = derefVal(this.eval(lv.x, env));
           if(o && o.__rsobj) return new RRef(() => o.f.get(lv.name), (nv) => o.f.set(lv.name, nv));
-          return derefVal(await this.eval(lv, env));
+          return derefVal(this.eval(lv, env));
         }
-        return await this.eval(lv, env);
+        return this.eval(lv, env);
       }
-      case 'macro': return await this.evalMacro(e, env);
-      case 'breake': { const v = e.v ? await this.eval(e.v, env) : undefined; throw new BreakSig(e.v ? v : undefined); }
+      case 'macro': return this.evalMacro(e, env);
+      case 'breake': { const v = e.v ? this.eval(e.v, env) : undefined; throw new BreakSig(e.v ? v : undefined); }
       case 'continuee': throw new ContSig();
-      case 'rete': { const v = e.v ? await this.eval(e.v, env) : undefined; throw new RetSig(e.v ? v : undefined); }
+      case 'rete': { const v = e.v ? this.eval(e.v, env) : undefined; throw new RetSig(e.v ? v : undefined); }
       case 'structlit': {
         const obj = new RSObj(e.name.split('::').pop());
-        for(const fd of e.fields) obj.f.set(fd.name, await this.eval(fd.v, env));
+        for(const fd of e.fields) obj.f.set(fd.name, this.eval(fd.v, env));
         return obj;
       }
     }
@@ -1531,34 +1531,50 @@ class RustInterp {
     return fe;
   }
 
-  async evalDerefTarget(e, env){
+   evalDerefTarget(e, env){
     // *v = x 的左值目标
     if(e.t === 'ident') return env.lookup(e.name);
     if(e.t === 'field'){
-      const x = derefVal(await this.eval(e.x, env));
+      const x = derefVal(this.eval(e.x, env));
       return x && x.__rsobj ? {__fieldcell: x, name: e.name} : null;
     }
-    return await this.eval(e, env);
+    return this.eval(e, env);
   }
 
-  async evalBin(e, env){
+   evalBin(e, env){
+    {
+      const op = e.op;
+      if(op === '+' || op === '-' || op === '*' || op === '%'){
+        const lt = e.l.t, rt = e.r.t;
+        if((lt === 'ident' || lt === 'int' || lt === 'float' || lt === 'char') && (rt === 'ident' || rt === 'int' || rt === 'float' || rt === 'char')){
+          const a = this.eval(e.l, env);
+          const b = this.eval(e.r, env);
+          if(typeof a === 'number' && typeof b === 'number' && !(op === '%' && b === 0)){
+            if(op === '+') return a + b;
+            if(op === '-') return a - b;
+            if(op === '*') return a * b;
+            return a % b;
+          }
+        }
+      }
+    }
     const op = e.op;
     if(op === '&&'){
-      if(!truthy(derefVal(await this.eval(e.l, env)))) return false;
-      return truthy(derefVal(await this.eval(e.r, env)));
+      if(!truthy(derefVal(this.eval(e.l, env)))) return false;
+      return truthy(derefVal(this.eval(e.r, env)));
     }
     if(op === '||'){
-      if(truthy(derefVal(await this.eval(e.l, env)))) return true;
-      return truthy(derefVal(await this.eval(e.r, env)));
+      if(truthy(derefVal(this.eval(e.l, env)))) return true;
+      return truthy(derefVal(this.eval(e.r, env)));
     }
     // 复合赋值
     if(['+=','-=','*=','/=','%=','&=','|=','^=','<<=','>>='].includes(op)){
-      const rv = this.applyBin(op.slice(0, -1), derefVal(await this.eval(e.r, env)));
-      await this.assignTo(e.l, rv, env);
+      const rv = this.applyBin(op.slice(0, -1), derefVal(this.eval(e.r, env)));
+      this.assignTo(e.l, rv, env);
       return undefined;
     }
-    const l = derefVal(await this.eval(e.l, env));
-    const r = derefVal(await this.eval(e.r, env));
+    const l = derefVal(this.eval(e.l, env));
+    const r = derefVal(this.eval(e.r, env));
     return this.applyBin(op, r, l);
   }
 
@@ -1598,7 +1614,7 @@ class RustInterp {
     throw new PanicSig('未知运算符 ' + op);
   }
 
-  async assignTo(lhs, val, env){
+   assignTo(lhs, val, env){
     if(lhs.t === 'ident'){
       let e9 = env;
       while(e9){
@@ -1613,7 +1629,7 @@ class RustInterp {
       return;
     }
     if(lhs.t === 'un' && lhs.op === '*'){
-      const target = await this.evalDerefTarget(lhs.e, env);
+      const target = this.evalDerefTarget(lhs.e, env);
       if(target && target.__rsref){ target.set(val); return; }
       if(target && target.__fieldcell){ target.__fieldcell.f.set(target.name, val); return; }
       const raw = derefVal(target);
@@ -1621,14 +1637,14 @@ class RustInterp {
       return;
     }
     if(lhs.t === 'index'){
-      const x = derefVal(await this.eval(lhs.x, env));
-      const i = Math.trunc(derefVal(await this.eval(lhs.i, env)));
+      const x = derefVal(this.eval(lhs.x, env));
+      const i = Math.trunc(derefVal(this.eval(lhs.i, env)));
       if(Array.isArray(x) || (x && x.__rsslice)){ arrSet(x, i, val); return; }
       if(x && x.__rsmap){ x.m.set(i, val); return; }
       return;
     }
     if(lhs.t === 'field'){
-      const x = derefVal(await this.eval(lhs.x, env));
+      const x = derefVal(this.eval(lhs.x, env));
       if(x && x.__rsobj){ x.f.set(lhs.name, val); return; }
       if(x && x.__rsenum && Array.isArray(x.data) && x.data[0] && x.data[0].__rsobj){ x.data[0].f.set(lhs.name, val); return; }
       return;
@@ -1636,10 +1652,10 @@ class RustInterp {
     throw new PanicSig('不支持的赋值目标');
   }
 
-  async evalMethod(e, env){
+   evalMethod(e, env){
     const args = [];
-    for(const a of e.args) args.push(await this.eval(a, env));
-    let x = await this.eval(e.x, env);   // 注意: 不 deref — 方法接收者保持 ref 语义
+    for(const a of e.args) args.push(this.eval(a, env));
+    let x = this.eval(e.x, env);   // 注意: 不 deref — 方法接收者保持 ref 语义
     if(x && x.__rspath){
       // Op::Add.apply(...) — 路径是变体/常量值
       const vi = this.resolveVariant(x.__rspath, args);
@@ -1665,7 +1681,7 @@ class RustInterp {
     return 'unknown';
   }
 
-  async invokeMethod(x, name, args, e){
+   invokeMethod(x, name, args, e){
     let xr = x;
     if(xr && xr.__rspath){
       const vi = this.resolveVariant(xr.__rspath, args);
@@ -1680,7 +1696,7 @@ class RustInterp {
       if(mm && mm.has(name)){
         const def = mm.get(name);
         const hasSelf = (def.params || []).some((pp) => pp.self);
-        return await this.callFn(def, hasSelf ? args : args, x && x.__rsref ? x : new RRef(() => recv, () => {}));
+        return this.callFn(def, hasSelf ? args : args, x && x.__rsref ? x : new RRef(() => recv, () => {}));
       }
     }
     // 2. 内建 (第 3 部分挂载)
@@ -1711,22 +1727,22 @@ class RustInterp {
     return String(v);
   }
 
-  async evalCall(e, env){
+   evalCall(e, env){
     let f;
     if(e.f.t === 'ident' && !e.f.name.includes('::')){
       const lv = env.lookup(e.f.name);
       const fd = lv !== undefined ? lv : this.funcs.get(e.f.name);
       f = fd !== undefined ? fd : {t: 'fnpath', name: e.f.name};
     } else {
-      f = await this.eval(e.f, env);
+      f = this.eval(e.f, env);
     }
     if(f && f.__rspath) f = {t: 'fnpath', name: f.__rspath};
     const args = [];
-    for(const a of e.args) args.push(await this.eval(a, env));
+    for(const a of e.args) args.push(this.eval(a, env));
     if(f && f.__rsclosure){
-      return await this.callClosure(f, args);
+      return this.callClosure(f, args);
     }
-    if(f && f.t === 'fn') return await this.callFn(f, args);
+    if(f && f.t === 'fn') return this.callFn(f, args);
     // 路径调用 Type::new() / variant 构造
     if(e.f.t === 'ident' || (f && f.t === 'fnpath')){
       const name = f.t === 'fnpath' ? f.name : e.f.name;
@@ -1738,7 +1754,7 @@ class RustInterp {
       if(segs.length >= 2){
         const tn = segs[0], fn = segs[segs.length - 1];
         const mm = this.methods.get(tn);
-        if(mm && mm.has(fn)) return await this.callFn(mm.get(fn), args);
+        if(mm && mm.has(fn)) return this.callFn(mm.get(fn), args);
         return this.assocNew(tn, fn, args);
       }
     }
@@ -1776,23 +1792,23 @@ class RustInterp {
     return new RSEnum(en.enum, en.variant, []);
   }
 
-  async callClosure(c, args){
+   callClosure(c, args){
     const env = new REnv(c.env);
     c.params.forEach((pn, i) => env.declare(pn, i < args.length ? args[i] : undefined));
     if(c.body.t === 'block'){
       try {
         let last = undefined;
         for(const st of c.body.stmts){
-          const r = await this.exec(st, env);
+          const r = this.exec(st, env);
           if(r && r.__val !== undefined) last = r.__val;
         }
         return last;
       } catch(e){ if(e instanceof RetSig) return e.v; throw e; }
     }
-    return await this.eval(c.body, env);
+    return this.eval(c.body, env);
   }
 
-  async evalMacro(e, env){
+   evalMacro(e, env){
     const name = e.name.split('::').pop();
     const args = e.args;
     if(name === 'println' || name === 'print'){
@@ -1800,11 +1816,11 @@ class RustInterp {
       if(args.length && args[0] && args[0].t === 'str'){
         const fmtv = args[0].v;
         const vals = [];
-        for(let i = 1; i < args.length; i++) vals.push(await this.eval(args[i], env));
+        for(let i = 1; i < args.length; i++) vals.push(this.eval(args[i], env));
         s = this.formatStr(fmtv, vals);
       } else {
         const vals = [];
-        for(const a of args) vals.push(await this.eval(a, env));
+        for(const a of args) vals.push(this.eval(a, env));
         s = vals.map((v) => this.strOf(v)).join(', ');
       }
       this.out(s + (name === 'println' ? '\n' : ''));
@@ -1813,34 +1829,34 @@ class RustInterp {
     if(name === 'format' || name === 'writeln' || name === 'write'){
       if(args.length && args[0] && args[0].t === 'str'){
         const vals = [];
-        for(let i = 1; i < args.length; i++) vals.push(await this.eval(args[i], env));
+        for(let i = 1; i < args.length; i++) vals.push(this.eval(args[i], env));
         return this.formatStr(args[0].v, vals) + (name === 'writeln' ? '\n' : '');
       }
       if(name === 'format' && args.length){
         const vals = [];
-        for(const a of args) vals.push(await this.eval(a, env));
+        for(const a of args) vals.push(this.eval(a, env));
         return vals.map((v) => this.strOf(v)).join(', ');
       }
       return null;
     }
     if(name === 'vec'){
       if(args.length === 3 && args[0] && args[1] && args[1].t === 'str' && args[1].v === ';'){
-        const v = derefVal(await this.eval(args[0], env));
-        const n = Math.trunc(derefVal(await this.eval(args[2], env)));
+        const v = derefVal(this.eval(args[0], env));
+        const n = Math.trunc(derefVal(this.eval(args[2], env)));
         return new Array(Math.max(0, n)).fill(v);
       }
       const a = [];
-      for(const it of args) a.push(await this.eval(it, env));
+      for(const it of args) a.push(this.eval(it, env));
       return a;
     }
     if(name === 'assert'){
-      const v = derefVal(await this.eval(args[0], env));
+      const v = derefVal(this.eval(args[0], env));
       if(!truthy(v)) throw new PanicSig('assertion failed');
       return null;
     }
     if(name === 'assert_eq' || name === 'assert_ne'){
-      const l = derefVal(await this.eval(args[0], env));
-      const r = derefVal(await this.eval(args[1], env));
+      const l = derefVal(this.eval(args[0], env));
+      const r = derefVal(this.eval(args[1], env));
       const eq = rustEq(l, r);
       if(name === 'assert_eq' && !eq) throw new PanicSig('assertion failed: left == right, left: ' + fmtDebug(l) + ', right: ' + fmtDebug(r));
       if(name === 'assert_ne' && eq) throw new PanicSig('assertion failed: left != right');
@@ -1848,7 +1864,7 @@ class RustInterp {
     }
     if(name === 'panic'){
       const parts = [];
-      for(const a of args) parts.push(await this.eval(a, env));
+      for(const a of args) parts.push(this.eval(a, env));
       const msg = parts.length && typeof parts[0] === 'string' ? this.formatStr(parts[0], parts.slice(1)) : 'explicit panic';
       throw new PanicSig(msg);
     }
