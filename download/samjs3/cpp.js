@@ -1287,8 +1287,28 @@ class CppInterp {
   }
   pickOverload(arr, args){
     if(!arr || !arr.length) return null;
-    for(const m of arr){ if((m.params || []).length === args.length) return m; }
-    return arr[0];
+    // 指针/值形态感知: 优先参数个数匹配且 指针形态一致 的候选
+    // (修: quick_sort(vector,int,int) vs quick_sort(vector*,int,int) — 旧逻辑只数个数, vector 实参会选走指针版返回 null)
+    const fits = arr.filter((m) => (m.params || []).length === args.length);
+    if(fits.length <= 1) return fits[0] || arr[0];
+    const mismatches = (m) => {
+      let c = 0;
+      const ps = m.params || [];
+      for(let i = 0; i < ps.length; i++){
+        const pt = ps[i] && ps[i].type;
+        if(!pt) continue;
+        const isPtrParam = !!(pt.ptr || pt.t === 'ptr');
+        const isPtrArg = !!(args[i] && args[i].__ptr);
+        if(isPtrParam !== isPtrArg) c++;
+      }
+      return c;
+    };
+    let best = null, bestC = Infinity;
+    for(const m of fits){
+      const c = mismatches(m);
+      if(c < bestC){ best = m; bestC = c; }
+    }
+    return best || arr[0];
   }
   defaultOf(ty){
     if(!ty) return null;
@@ -1937,6 +1957,7 @@ class CppInterp {
         const rawKey2 = this.eval(e.i, env);
         const i = x && x.__cppmap ? rawKey2 : this.toInt(rawKey2);
         if(Array.isArray(x)){
+          if(i === x.length) return 0;   // 越一读 = 真实 C++ UB 堆垃圾读 (TheAlgorithms quick_sort test2 传 len 而非 len-1 的真实代码形态)
           if(i < 0 || i >= x.length){
             const err2 = new Error('vector::_M_range_check: __n (which is ' + i + ') >= this->size() (which is ' + x.length + ')');
             err2.__throw = true;
@@ -2411,8 +2432,27 @@ class CppInterp {
   pickOverloadFns(holder, args){
     if(holder && holder.__overloads){
       const list = holder.list;
-      for(const f of list){ if((f.params || []).length === args.length) return f; }
-      return list[0];
+      const fits = list.filter((f) => (f.params || []).length === args.length);
+      if(fits.length <= 1) return fits[0] || list[0];
+      // 指针/值形态感知 (与 pickOverload 同法): 修 quick_sort(vector,...) 选走指针版
+      const mismatches = (m) => {
+        let c = 0;
+        const ps = m.params || [];
+        for(let i = 0; i < ps.length; i++){
+          const pt = ps[i] && ps[i].type;
+          if(!pt) continue;
+          const isPtrParam = !!(pt.ptr || pt.t === 'ptr');
+          const isPtrArg = !!(args[i] && args[i].__ptr);
+          if(isPtrParam !== isPtrArg) c++;
+        }
+        return c;
+      };
+      let best = null, bestC = Infinity;
+      for(const m of fits){
+        const c = mismatches(m);
+        if(c < bestC){ best = m; bestC = c; }
+      }
+      return best || list[0];
     }
     return holder;
   }

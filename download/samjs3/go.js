@@ -1801,7 +1801,10 @@ class GoInterp {
         const preFn = await this.eval(st.call.f, env);
         const preArgs = [];
         for(const a of st.call.args) preArgs.push(await this.eval(a, env));
-        this.defers.push({call: st.call, env, preFn, preArgs});
+        let e2 = env, dl = null;
+        while(e2){ if(e2.__defers !== undefined){ dl = e2.__defers; break; } e2 = e2.parent; }
+        if(dl === null) dl = this.defers;
+        dl.push({call: st.call, env, preFn, preArgs});
         return;
       }
       case 'return': {
@@ -2904,6 +2907,7 @@ GoInterp.prototype.callFunc = async function(f, args){
   const localDefers = [];
   const savedDefers = this.defers;
   this.defers = localDefers;
+  env.__defers = localDefers;   // 帧绑定: goroutine 在 await 点交错时, defer 注册须落回本帧列表 (原全局 this.defers 会串帧丢失)
   try {
     for(const st of f.body || []) await this.exec(st, env);
     await this.runDefersList(localDefers);
@@ -3690,6 +3694,23 @@ GoInterp.prototype.installStd = function(){
   // ---- sync/atomic ----
   reg('sync/atomic', () => {
     const {m, N} = mkMod('sync/atomic');
+    // Go 1.19+ 原子类型: 零值可用 (var n atomic.Uint64) — Add/Load/Store/CAS/ Swap 方法族
+    const mkAtomicType = () => ({__atomicv: true, v: 0,
+      Add(d){ this.v = this.v + iv.toNum(d); return this.v; },
+      Load(){ return this.v; },
+      Store(x2){ this.v = iv.toNum(x2); return null; },
+      Swap(x2){ const o = this.v; this.v = iv.toNum(x2); return o; },
+      CompareAndSwap(o, n2){ if(this.v === iv.toNum(o)){ this.v = iv.toNum(n2); return true; } return false; },
+      String(){ return String(this.v); },
+    });
+    for(const tn of ['Int32', 'Int64', 'Uint32', 'Uint64', 'Uintptr']) N(tn, () => mkAtomicType());
+    N('Bool', () => ({__atomicv: true, v: false,
+      Load(){ return this.v; },
+      Store(x2){ this.v = iv.truthy(x2); return null; },
+      Swap(x2){ const o = this.v; this.v = iv.truthy(x2); return o; },
+      CompareAndSwap(o, n2){ const ov = iv.truthy(o); if(this.v === ov){ this.v = iv.truthy(n2); return true; } return false; },
+      String(){ return this.v ? 'true' : 'false'; },
+    }));
     const rd = (p) => {
       if(p && p.__ptr) return iv.toNum(ptrGet(p));
       if(p && p.__ref) return iv.toNum(p.get());
