@@ -973,6 +973,90 @@ function hashGKey(v){
 }
 /* ===== 性能: 同步快速路径基建 ===== */
 const GSLOW = {__gslow: true};   // 同步求值失败哨兵
+const G_SYNC_BUILTINS = new Set(['make','new','append','len','cap','delete','close','panic','recover','copy','print','println','error','nil','min','max','complex','real','imag']);
+function gSyncable2(e, iv, bound){
+  switch(e.t){
+    case 'call': {
+      if(e.f.t !== 'ident') return false;         // sel/方法/间接调用 → 异步路径
+      const nm = e.f.name;
+      if(bound && bound.has(nm)) return false;    // 名字被局部绑定 → 运行期对象不可静态信任
+      if(G_SYNC_BUILTINS.has(nm)) return (e.args || []).every((x) => gSyncable2(x, iv, bound));
+      const fd = iv && iv.funcs ? iv.funcs.get(nm) : null;
+      if(fd && fd.__gfunc && fd.__syncGuess) return (e.args || []).every((x) => gSyncable2(x, iv, bound));
+      return false;
+    }
+    case 'func lit': return true;
+    default: return gSyncable2M(e, iv, bound);
+  }
+}
+/* 自镜像: 容器型表达式走 gSyncable2 递归 (含 call 支持) — 供 bin/un/sel/index/slice/typeassert/complit */
+function gSyncable2M(e, iv, bound){
+  switch(e.t){
+    case 'int': case 'float': case 'str': case 'char': case 'tuple': case 'ident': case 'blank': case 'func lit': return true;
+    case 'call': return gSyncable2(e, iv, bound);
+    case 'bin': return gSyncable2M(e.l, iv, bound) && gSyncable2M(e.r, iv, bound);
+    case 'un': return e.op !== '<-' && e.op !== '++' && e.op !== '--' && gSyncable2M(e.e, iv, bound);
+    case 'sel': return gSyncable2M(e.x, iv, bound);
+    case 'index': return gSyncable2M(e.x, iv, bound) && gSyncable2M(e.i, iv, bound);
+    case 'slice': return gSyncable2M(e.x, iv, bound) && (!e.low || gSyncable2M(e.low, iv, bound)) && (!e.high || gSyncable2M(e.high, iv, bound));
+    case 'typeassert': return gSyncable2M(e.x, iv, bound);
+    case 'complit':
+      if(e.typeExpr.t !== 'slice' && e.typeExpr.t !== 'array' && e.typeExpr.t !== 'map' && e.typeExpr.t !== 'struct') return false;
+      return e.items.every((it) => (!it.keyExpr || gSyncable2M(it.keyExpr, iv, bound)) && gSyncable2M(it.v, iv, bound));
+    default: return gSyncable(e, iv, bound);
+  }
+}
+/* 收集函数体内绑定的名字 (参数/短声明/var/赋值目标/for与if init/函数字面量参数) — 遮蔽防线 */
+function gCollectBound(body, out){
+  const walkStmt = (st) => {
+    if(!st || typeof st !== 'object') return;
+    switch(st.t){
+      case 'block': for(const x of st.body) walkStmt(x); return;
+      case 'expr': {
+        const ex = st.expr || st.e;
+        walkExpr(ex); return;
+      }
+      case 'decl':
+      case 'shortvar': {
+        const lh = st.lhs || (st.specs ? st.specs.flatMap((sp) => sp.names) : null);
+        if(lh) for(const l of lh){ if(typeof l === 'string') out.add(l); else if(l && l.t === 'ident') out.add(l.name); }
+        const rh = st.rhs || (st.specs ? st.specs.flatMap((sp) => sp.values || []) : null);
+        if(rh) for(const r of rh) walkExpr(r);
+        return;
+      }
+      case 'assign': {
+        for(const l of st.lhs || []) if(l && l.t === 'ident') out.add(l.name);
+        for(const r of st.rhs || []) walkExpr(r);
+        return;
+      }
+      case 'incdec': if(st.e && st.e.t === 'ident') out.add(st.e.name); return;
+      case 'if': { if(st.init) walkStmt(st.init); walkExpr(st.cond); for(const x of st.then || []) walkStmt(x); for(const x of st.els || []) walkStmt(x); return; }
+      case 'for': { if(st.init) walkStmt(st.init); if(st.cond) walkExpr(st.cond); if(st.post) walkStmt(st.post); for(const x of st.body || []) walkStmt(x); return; }
+      case 'range': { for(const l of st.vars || []) if(l && l.t === 'ident') out.add(l.name); walkExpr(st.iter); for(const x of st.body || []) walkStmt(x); return; }
+      case 'return': for(const r of st.exprs || []) walkExpr(r); return;
+      case 'func': {
+        for(const p of st.params || []) out.add(p.name);
+        for(const x of st.body || []) walkStmt(x);
+        return;
+      }
+      default: return;
+    }
+  };
+  const walkExpr = (e) => {
+    if(!e || typeof e !== 'object') return;
+    if(e.t === 'func lit'){ for(const p of e.params || []) out.add(p.name); for(const x of e.body || []) walkStmt(x); return; }
+    gSyncWalkChildren(e, walkExpr);
+  };
+  for(const st of body || []) walkStmt(st);
+}
+function gSyncWalkChildren(e, walkExpr){
+  for(const k of ['l', 'r', 'e', 'x', 'i', 'low', 'high']){
+    const c = e[k];
+    if(c && typeof c === 'object' && c.t) walkExpr(c);
+  }
+  if(Array.isArray(e.args)) for(const a of e.args) walkExpr(a);
+  if(Array.isArray(e.items)) for(const it of e.items){ if(it && it.v) walkExpr(it.v); if(it && it.keyExpr) walkExpr(it.keyExpr); }
+}
 function gSyncable(e){
   switch(e.t){
     case 'int': case 'float': case 'str': case 'char': case 'tuple': case 'ident': case 'blank': return true;
@@ -989,30 +1073,34 @@ function gSyncable(e){
     default: return false;
   }
 }
-function gStmtSyncable(st){
+function gStmtSyncable(st, iv, bound){
   switch(st.t){
     case 'empty': case 'break': case 'continue': return true;
-    case 'expr': return (Array.isArray(st.e) ? st.e : [st.e]).every(gSyncable);
+    case 'expr': return (Array.isArray(st.e) ? st.e : [st.e]).every((x) => gSyncable2(x, iv, bound));
     case 'assign':
-      /* 与 exS 严格同形: 仅 [1-2 index-double] 与 [1-1 非chan] */
-      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index') return gSyncable(st.rhs[0].x) && gSyncable(st.rhs[0].i);
-      if(st.rhs.length === 1 && st.lhs.length === 1) return !(st.rhs[0].t === 'un' && st.rhs[0].op === '<-') && gSyncable(st.rhs[0]) && gSyncable(st.lhs[0]);
+      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index') return gSyncable2(st.rhs[0].x, iv, bound) && gSyncable2(st.rhs[0].i, iv, bound);
+      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'call') return gSyncable2(st.rhs[0], iv, bound);   // v, ok := f()
+      if(st.rhs.length === 1 && st.lhs.length === 1) return !(st.rhs[0].t === 'un' && st.rhs[0].op === '<-') && gSyncable2(st.rhs[0], iv, bound) && gSyncable2(st.lhs[0], iv, bound);
+      if(st.rhs.length > 1 && st.rhs.length === st.lhs.length) return st.rhs.every((x) => gSyncable2(x, iv, bound));   // a, b = f(), g()
       return false;
     case 'shortvar':
       if(st.rhs.length === 1 && st.rhs[0].t === 'un' && st.rhs[0].op === '<-') return false;
-      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index') return gSyncable(st.rhs[0].x) && gSyncable(st.rhs[0].i);
-      if(st.rhs.length === 1 && st.lhs.length === 1) return gSyncable(st.rhs[0]);
+      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index') return gSyncable2(st.rhs[0].x, iv, bound) && gSyncable2(st.rhs[0].i, iv, bound);
+      if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'call') return gSyncable2(st.rhs[0], iv, bound);
+      if(st.rhs.length === 1 && st.lhs.length === 1) return gSyncable2(st.rhs[0], iv, bound);
+      if(st.rhs.length > 1 && st.rhs.length === st.lhs.length) return st.rhs.every((x) => gSyncable2(x, iv, bound));
       return false;
-    case 'if': return (!st.init || gStmtSyncable(st.init)) && gSyncable(st.cond) && st.then.every(gStmtSyncable) && (!st.els || st.els.every(gStmtSyncable));
+    case 'if': return (!st.init || gStmtSyncable(st.init, iv, bound)) && gSyncable2(st.cond, iv, bound) && st.then.every((x) => gStmtSyncable(x, iv, bound)) && (!st.els || st.els.every((x) => gStmtSyncable(x, iv, bound)));
     case 'for':
       if(st.cond === null && st.body.length === 0) return false;   // 死循环留给异步路径 (看门狗可观测)
-      return (!st.init || gStmtSyncable(st.init)) && (st.cond === null || gSyncable(st.cond)) && (!st.post || gStmtSyncable(st.post)) && st.body.every(gStmtSyncable);
-    case 'block': return st.body.every(gStmtSyncable);
-    case 'return': return false;   // throw 穿越 async 边界代价高于收益, 留异步
+      return (!st.init || gStmtSyncable(st.init, iv, bound)) && (st.cond === null || gSyncable2(st.cond, iv, bound)) && (!st.post || gStmtSyncable(st.post, iv, bound)) && st.body.every((x) => gStmtSyncable(x, iv, bound));
+    case 'block': return st.body.every((x) => gStmtSyncable(x, iv, bound));
+    case 'return': return bound !== null && st.exprs.every((x) => gSyncable2(x, iv, bound));   // 顶层留异步; __sync 体内 exprs 须全同步
     default: return false;
   }
 }
 globalThis.__gSyncSlow = GSLOW;
+globalThis.__gSyncBuiltins = G_SYNC_BUILTINS;
 globalThis.__gSyncableFn = gSyncable;
 globalThis.__gStmtSyncableFn = gStmtSyncable;
 class GEnv {
@@ -1106,6 +1194,7 @@ class GoInterp {
           }
         }
       }
+      this.computeSyncFuncs();   // 同步函数快速路径标记 (不动点)
       const main = this.funcs.get('main');
       if(!main) return {ok: false, code: 1, error: '# command-line-arguments\n./main.go: undefined: main\n'};
       // 看门狗: 主协程独自阻塞在 channel 上 → deadlock
@@ -1255,7 +1344,7 @@ class GoInterp {
 
   /* ---------- 语句 ---------- */
   exec(st, env){
-    if(st.__sy === undefined) st.__sy = gStmtSyncable(st);
+    if(st.__sy === undefined) st.__sy = gStmtSyncable(st, this, null);
     if(st.__sy === true){
       const v = this.exS(st, env);
       if(v !== GSLOW) return v;
@@ -1293,6 +1382,7 @@ class GoInterp {
         else obj.f.set(lhs.name, new Cell(val));
         return;
       }
+      if(obj && obj.__gprops){ obj[lhs.name] = val; return; }
       throw new GPanic(null, '无法设置字段 ' + lhs.name);
     }
     if(lhs.t === 'un' && lhs.op === '*'){
@@ -1327,6 +1417,26 @@ class GoInterp {
         return r === undefined ? undefined : GSLOW;
       }
       case 'assign': {
+        if(st.rhs.length === st.lhs.length && st.rhs.length > 1){
+          // 多值并行赋值: 先全部求值再逐个赋值 (Go 语义)
+          const vals = [];
+          for(const r of st.rhs){ const v = this.evS(r, env); if(v === GSLOW) return GSLOW; vals.push(v); }
+          for(let i = 0; i < st.lhs.length; i++){
+            const rv = this.assignToS(st.lhs[i], vals[i] !== undefined ? vals[i] : null, env);
+            if(rv === GSLOW) return GSLOW;
+          }
+          return;
+        }
+        if(st.rhs.length === 1 && st.lhs.length > 1 && st.rhs[0].t === 'call'){
+          const v = this.evS(st.rhs[0], env);
+          if(v === GSLOW) return GSLOW;
+          const parts = v && v.__gtuple ? v.a : (v === null ? [null] : [v]);
+          for(let i = 0; i < st.lhs.length; i++){
+            const rv = this.assignToS(st.lhs[i], parts[i] !== undefined ? parts[i] : null, env);
+            if(rv === GSLOW) return GSLOW;
+          }
+          return;
+        }
         if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
           const mobj = this.evS(st.rhs[0].x, env);
           if(mobj === GSLOW) return GSLOW;
@@ -1358,6 +1468,19 @@ class GoInterp {
         return GSLOW;
       }
       case 'shortvar': {
+        if(st.rhs.length === st.lhs.length && st.rhs.length > 1){
+          const vals = [];
+          for(const r of st.rhs){ const v = this.evS(r, env); if(v === GSLOW) return GSLOW; vals.push(v); }
+          this.bindNames(st.lhs, vals, env);
+          return;
+        }
+        if(st.rhs.length === 1 && st.lhs.length > 1 && st.rhs[0].t === 'call'){
+          const v = this.evS(st.rhs[0], env);
+          if(v === GSLOW) return GSLOW;
+          const parts = v && v.__gtuple ? v.a : [v];
+          this.bindNames(st.lhs, parts, env);
+          return;
+        }
         if(st.rhs.length === 1 && st.lhs.length === 2 && st.rhs[0].t === 'index'){
           const mobj = this.evS(st.rhs[0].x, env);
           if(mobj === GSLOW) return GSLOW;
@@ -1428,6 +1551,47 @@ class GoInterp {
       case 'continue': throw new GContinue();
       default: return GSLOW;
     }
+  }
+  /* 同步函数执行器: 仅 __sync 函数 (分析保证无 defer/阻塞/未覆盖语句) */
+  callFuncS(f, args){
+    const env = new GEnv(f.env);
+    let ai = 0;
+    for(const pp of f.params || []){
+      if(pp.type && pp.type.t === 'variadic'){ env.declare(pp.name || 'args', args.slice(ai)); ai = args.length; continue; }
+      env.declare(pp.name || ('a' + ai), ai < args.length ? args[ai] : this.zeroValue(pp.type));
+      ai++;
+    }
+    if(f.recvName !== undefined && f.recvName !== null) env.declare(f.recvName, f.recvVal);
+    try {
+      for(const st of f.body || []){
+        const r = this.exS(st, env);
+        if(r === GSLOW) throw new GPanic(null, '内部错误: __sync 函数体内语句意外回退 (' + st.t + ')');
+      }
+      return null;
+    } catch(e){
+      if(e instanceof GReturn) return e.vals.length === 0 ? null : e.vals.length === 1 ? e.vals[0] : new GTuple(e.vals);
+      throw e;
+    }
+  }
+  /* 不动点标记无阻塞函数: 乐观初值 true, 迭代至收敛 (≤8 轮) */
+  computeSyncFuncs(){
+    const fset = [];
+    for(const [, f] of this.funcs){ if(f && f.__gfunc) fset.push(f); }
+    for(const [, mm] of this.methods){ for(const [, f] of mm){ if(f && f.__gfunc) fset.push(f); } }
+    for(const f of fset) f.__syncGuess = true;
+    for(let round = 0; round < 8; round++){
+      let changed = false;
+      for(const f of fset){
+        const bound = new Set();
+        for(const p of f.params || []) if(p.name) bound.add(p.name);
+        if(f.recvName) bound.add(f.recvName);
+        gCollectBound(f.body, bound);
+        const ok = (f.body || []).every((st) => gStmtSyncable(st, this, bound));
+        if(ok !== f.__syncGuess){ f.__syncGuess = ok; changed = true; }
+      }
+      if(!changed) break;
+    }
+    for(const f of fset) f.__sync = f.__syncGuess;
   }
   async execA(st, env){
     this._ticks = (this._ticks || 0) + 1;
@@ -1876,6 +2040,7 @@ class GoInterp {
         else obj.f.set(lhs.name, new Cell(val));
         return;
       }
+      if(obj && obj.__gprops){ obj[lhs.name] = val; return; }
       throw new GPanic(null, '无法设置字段 ' + lhs.name);
     }
     if(lhs.t === 'un' && lhs.op === '*'){
@@ -2353,6 +2518,27 @@ GoInterp.prototype.evS = function(e, env){
     }
     case 'func lit':
       return new GFuncVal({name: '<closure>', params: e.params, results: e.results, body: e.body, env, iv: this});
+    case 'call': {
+      // 同步调用快速路径: B 内建直调(非 Promise) / __sync 用户函数 callFuncS
+      if(e.f.t === 'ident'){
+        const c = env.cell(e.f.name);
+        if(c){
+          const f = c.v;
+          if(f && f.__gfunc && f.__sync){
+            const args = [];
+            for(const a of e.args || []){ const v = this.evS(a, env); if(v === GSLOW) return GSLOW; args.push(v); }
+            return this.callFuncS(f, args);
+          }
+          if(f && f.__gnative && globalThis.__gSyncBuiltins.has(e.f.name)){
+            const args = [];
+            for(const a of e.args || []){ const v = this.evS(a, env); if(v === GSLOW) return GSLOW; args.push(v); }
+            const rv = f.fn(args);
+            return (rv && typeof rv.then === 'function') ? GSLOW : rv;
+          }
+        }
+      }
+      return GSLOW;
+    }
     case 'complit': {
       const ty = e.typeExpr;
       if(ty.t === 'slice' || ty.t === 'array'){
@@ -2833,6 +3019,333 @@ GoInterp.prototype.installStd = function(){
     return {m, N};
   };
 
+  // ---- slices (Go 1.21) ----
+  reg('slices', () => {
+    const {m, N} = mkMod('slices');
+    const callCmp = (fn, x, y) => {
+      const raw = iv.callFuncSyncGeneric({...fn, recvVal: fn.recvVal}, [x, y]);
+      const v = Array.isArray(raw) ? raw[0] : (raw && raw.__gtuple ? raw.a[0] : raw);
+      return iv.toNum(v);
+    };
+    const callBool = (fn, args) => {
+      const raw = iv.callFuncSyncGeneric({...fn, recvVal: fn.recvVal}, args);
+      const v = Array.isArray(raw) ? raw[0] : (raw && raw.__gtuple ? raw.a[0] : raw);
+      return v === true;
+    };
+    N('Sort', (a) => { const arr = a[0]; if(Array.isArray(arr)) arr.sort(iv.cmpVals); return null; });
+    N('SortFunc', (a) => { const arr = a[0], cmp = a[1]; if(!Array.isArray(arr)) return null; const idx = arr.map((v, i) => i); idx.sort((ia, ib) => callCmp(cmp, arr[ia], arr[ib])); const cp = arr.slice(); for(let i = 0; i < arr.length; i++) arr[i] = cp[idx[i]]; return null; });
+    N('SortStableFunc', (a) => { const arr = a[0], cmp = a[1]; if(!Array.isArray(arr)) return null; const idx = arr.map((v, i) => i); idx.sort((ia, ib) => { const c = callCmp(cmp, arr[ia], arr[ib]); return c !== 0 ? c : ia - ib; }); const cp = arr.slice(); for(let i = 0; i < arr.length; i++) arr[i] = cp[idx[i]]; return null; });
+    N('IsSorted', (a) => { const arr = a[0] || []; for(let i = 1; i < arr.length; i++) if(iv.cmpVals(arr[i], arr[i-1]) < 0) return false; return true; });
+    N('IsSortedFunc', (a) => { const arr = a[0], cmp = a[1]; for(let i = 1; i < arr.length; i++) if(callCmp(cmp, arr[i], arr[i-1]) < 0) return false; return true; });
+    N('Contains', (a) => { const arr = a[0] || []; for(const x of arr) if(iv.gEq(x, a[1])) return true; return false; });
+    N('Index', (a) => { const arr = a[0] || []; for(let i = 0; i < arr.length; i++) if(iv.gEq(arr[i], a[1])) return i; return -1; });
+    N('IndexFunc', (a) => { const arr = a[0], f = a[1]; for(let i = 0; i < arr.length; i++) if(callBool(f, [arr[i]])) return i; return -1; });
+    N('Equal', (a) => { const x = a[0] || [], y = a[1] || []; if(x.length !== y.length) return false; for(let i = 0; i < x.length; i++) if(!iv.gEq(x[i], y[i])) return false; return true; });
+    N('EqualFunc', (a) => { const x = a[0] || [], y = a[1] || [], f = a[2]; if(x.length !== y.length) return false; for(let i = 0; i < x.length; i++) if(!callBool(f, [x[i], y[i]])) return false; return true; });
+    N('Compare', (a) => { const x = a[0] || [], y = a[1] || []; const nn = Math.min(x.length, y.length); for(let i = 0; i < nn; i++){ const c = iv.cmpVals(x[i], y[i]); if(c !== 0) return c < 0 ? -1 : 1; } if(x.length < y.length) return -1; if(x.length > y.length) return 1; return 0; });
+    N('CompareFunc', (a) => { const x = a[0] || [], y = a[1] || [], f = a[2]; const nn = Math.min(x.length, y.length); for(let i = 0; i < nn; i++){ const c = callCmp(f, x[i], y[i]); if(c !== 0) return c < 0 ? -1 : 1; } if(x.length < y.length) return -1; if(x.length > y.length) return 1; return 0; });
+    N('Clone', (a) => Array.isArray(a[0]) ? a[0].slice() : null);
+    N('Concat', (a) => { let out = []; for(const s0 of a) if(Array.isArray(s0)) out = out.concat(s0); return out; });
+    N('Min', (a) => { let r = a[0]; for(const x of a) if(iv.cmpVals(x, r) < 0) r = x; return r; });
+    N('Max', (a) => { let r = a[0]; for(const x of a) if(iv.cmpVals(x, r) > 0) r = x; return r; });
+    N('BinarySearch', (a) => { const arr = a[0] || [], t = a[1]; let lo = 0, hi = arr.length; while(lo < hi){ const mid = (lo + hi) >> 1; if(iv.cmpVals(arr[mid], t) < 0) lo = mid + 1; else hi = mid; } if(lo < arr.length && iv.gEq(arr[lo], t)) return new GTuple([lo, true]); return new GTuple([lo, false]); });
+    N('BinarySearchFunc', (a) => { const arr = a[0] || [], t = a[1], cmp = a[2]; let lo = 0, hi = arr.length; while(lo < hi){ const mid = (lo + hi) >> 1; const c = iv.toNum(iv.callFuncSyncGeneric({...cmp, recvVal: cmp.recvVal}, [arr[mid], t])); if(c < 0) lo = mid + 1; else hi = mid; } if(lo < arr.length && iv.toNum(iv.callFuncSyncGeneric({...cmp, recvVal: cmp.recvVal}, [arr[lo], t])) === 0) return new GTuple([lo, true]); return new GTuple([lo, false]); });
+    N('Compact', (a) => { const arr = a[0] || []; const out = []; for(const x of arr) if(!out.length || !iv.gEq(out[out.length - 1], x)) out.push(x); return out; });
+    N('CompactFunc', (a) => { const arr = a[0] || [], eq = a[1]; const out = []; for(const x of arr) if(!out.length || !iv.truthy(iv.callFuncSyncGeneric({...eq, recvVal: eq.recvVal}, [out[out.length - 1], x]))) out.push(x); return out; });
+    N('Delete', (a) => { const arr = (a[0] || []).slice(); const i = iv.toNum(a[1]), j = iv.toNum(a[2]); if(i < 0 || j > arr.length || i > j) return arr; arr.splice(i, j - i); return arr; });
+    N('DeleteFunc', (a) => { const arr = a[0] || [], del = a[1]; return arr.filter((x) => !iv.truthy(iv.callFuncSyncGeneric({...del, recvVal: del.recvVal}, [x]))); });
+    N('Insert', (a) => { const arr = (a[0] || []).slice(); const i = iv.toNum(a[1]); const vs = a.slice(2); arr.splice(i, 0, ...vs); return arr; });
+    N('Replace', (a) => { const arr = (a[0] || []).slice(); const i = iv.toNum(a[1]), j = iv.toNum(a[2]); const vs = a.slice(3); arr.splice(i, j - i, ...vs); return arr; });
+    N('Reverse', (a) => { const arr = a[0]; if(Array.isArray(arr)) arr.reverse(); return null; });
+    return m;
+  });
+
+  // ---- maps (Go 1.21) ----
+  reg('maps', () => {
+    const {m, N} = mkMod('maps');
+    N('Keys', (a) => { const mp = a[0]; if(!mp || !mp.__gmap) return []; return [...mp.m.values()].map((p) => p[0]); });
+    N('Values', (a) => { const mp = a[0]; if(!mp || !mp.__gmap) return []; return [...mp.m.values()].map((p) => p[1]); });
+    N('Clone', (a) => { const mp = a[0]; if(!mp || !mp.__gmap) return null; const out = new GMap(); out.valType = mp.valType; for(const [k, p] of mp.m) out.m.set(k, [p[0], p[1]]); return out; });
+    return m;
+  });
+
+  // ---- cmp ----
+  reg('cmp', () => {
+    const {m, N} = mkMod('cmp');
+    N('Compare', (a) => { const c = iv.cmpVals(a[0], a[1]); return c < 0 ? -1 : c > 0 ? 1 : 0; });
+    N('Less', (a) => iv.cmpVals(a[0], a[1]) < 0);
+    return m;
+  });
+
+  // ---- context ----
+  reg('context', () => {
+    const {m, N} = mkMod('context');
+    const canceledErr = () => new GError('context canceled');
+    const deadlineErr = () => new GError('context deadline exceeded');
+    function mkCtx(parent, opts){
+      const ch = new GChan(0);
+      const ctx = {
+        __gctx: true,
+        __gprops: true,
+        parent: parent || null,
+        doneCh: ch,
+        err: null,
+        deadline: opts && opts.deadline !== undefined ? opts.deadline : (parent && parent.deadline !== undefined && parent.deadline !== null && parent.__gctx ? parent.deadline : null),
+        kv: opts && opts.kv ? opts.kv : null,
+        isTodo: !!(opts && opts.todo),
+        Done(){ return ch; },
+        Err(){ return ctx.err ? (ctx.err.__deadline ? deadlineErr() : canceledErr()) : null; },
+        Deadline(){ return ctx.deadline !== null && ctx.deadline !== undefined ? new GTuple([{__gtime: true, ns: ctx.deadline}, true]) : new GTuple([null, false]); },
+        Value(key){ let c = ctx; while(c){ if(c.kv && c.kv.has(String(key))) return c.kv.get(String(key)); if(c.parent && c.parent.__gctx){ c = c.parent; continue; } break; } return null; },
+      };
+      const cancel = () => {
+        if(ctx.err) return;
+        ctx.err = {__canceled: true};
+        iv.chanClose(ch);
+        if(opts && opts.timer) clearTimeout(opts.timer);
+      };
+      return {ctx, cancel};
+    }
+    const bg = mkCtx(null, {});
+    const todo = mkCtx(null, {todo: true});
+    m.ns.set('Background', new GNative('Background', () => bg.ctx));
+    m.ns.set('TODO', new GNative('TODO', () => todo.ctx));
+    N('WithValue', (a) => { const {ctx} = mkCtx(a[0] && a[0].__gctx ? a[0] : bg.ctx, {kv: new Map([[String(a[1]), a[2]]])}); return ctx; });
+    N('WithCancel', (a) => { const {ctx, cancel} = mkCtx(a[0] && a[0].__gctx ? a[0] : bg.ctx, {}); return new GTuple([ctx, new GNative('cancel', () => cancel())]); });
+    N('WithTimeout', (a) => {
+      const parent = a[0] && a[0].__gctx ? a[0] : bg.ctx;
+      const durNs = iv.toNum(a[1]);
+      const nowNs = Date.now() * 1e6;
+      const {ctx, cancel} = mkCtx(parent, {deadline: nowNs + durNs});
+      const timer = setTimeout(() => { if(!ctx.err){ ctx.err = {__deadline: true}; iv.chanClose(ctx.doneCh); } }, Math.max(0, Math.min(durNs / 1e6, 3600e3)));
+      ctx.__gprops = true;
+      return new GTuple([ctx, new GNative('cancel', () => { clearTimeout(timer); cancel(); })]);
+    });
+    N('WithDeadline', (a) => {
+      const parent = a[0] && a[0].__gctx ? a[0] : bg.ctx;
+      const dl = a[1] && a[1].__gtime ? a[1].ns : iv.toNum(a[1]);
+      const nowNs = Date.now() * 1e6;
+      const {ctx, cancel} = mkCtx(parent, {deadline: dl});
+      const timer = setTimeout(() => { if(!ctx.err){ ctx.err = {__deadline: true}; iv.chanClose(ctx.doneCh); } }, Math.max(0, Math.min((dl - nowNs) / 1e6, 3600e3)));
+      ctx.__gprops = true;
+      return new GTuple([ctx, new GNative('cancel', () => { clearTimeout(timer); cancel(); })]);
+    });
+    const canceledSentinel = canceledErr();
+    m.ns.set('Canceled', new GNative('Canceled', () => canceledSentinel));
+    m.ns.set('DeadlineExceeded', new GNative('DeadlineExceeded', () => deadlineErr()));
+    return m;
+  });
+
+  // ---- log ----
+  reg('log', () => {
+    const {m, N} = mkMod('log');
+    const state = {prefix: '', flags: 3};   // LstdFlags: 日期+时间
+    const ts = () => {
+      const d = new Date();
+      const p2 = (x) => String(x).padStart(2, '0');
+      return d.getFullYear() + '/' + p2(d.getMonth() + 1) + '/' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds()) + ' ';
+    };
+    const emit = (msg) => iv.out(state.prefix + ts() + msg);
+    const mkLogger = (pre) => ({__gprops: true, Printf: (a) => { emit((pre || '') + sprintfLike(a) + '\n'); return null; }, Println: (a) => { emit((pre || '') + a.map((x) => iv.gStr(x)).join(' ') + '\n'); return null; }, Print: (a) => { emit((pre || '') + a.map((x) => iv.gStr(x)).join('')); return null; }});
+    const sprintfLike = (a) => { const f = String(a[0]); let out = '', ai = 1; for(let i = 0; i < f.length; i++){ if(f[i] === '%' && i + 1 < f.length && f[i+1] !== '%'){ out += iv.gStr(a[ai++]); i++; } else if(f[i] === '%' && f[i+1] === '%'){ out += '%'; i++; } else out += f[i]; } return out; };
+    N('Printf', (a) => { emit(sprintfLike(a) + '\n'); return null; });
+    N('Println', (a) => { emit(a.map((x) => iv.gStr(x)).join(' ') + '\n'); return null; });
+    N('Print', (a) => { emit(a.map((x) => iv.gStr(x)).join('')); return null; });
+    N('Fatalf', (a) => { emit(sprintfLike(a) + '\n'); const e = new GPanic(null, '__osExit:1'); e.__osExit = 1; throw e; });
+    N('Fatalln', (a) => { emit(a.map((x) => iv.gStr(x)).join(' ') + '\n'); const e = new GPanic(null, '__osExit:1'); e.__osExit = 1; throw e; });
+    N('Fatal', (a) => { emit(a.map((x) => iv.gStr(x)).join('') + '\n'); const e = new GPanic(null, '__osExit:1'); e.__osExit = 1; throw e; });
+    N('Panicf', (a) => { const msg = sprintfLike(a); emit(msg + '\n'); throw new GPanic(null, msg); });
+    N('Panicln', (a) => { const msg = a.map((x) => iv.gStr(x)).join(' '); emit(msg + '\n'); throw new GPanic(null, msg); });
+    N('Panic', (a) => { const msg = a.map((x) => iv.gStr(x)).join(''); emit(msg + '\n'); throw new GPanic(null, msg); });
+    N('SetPrefix', (a) => { state.prefix = String(a[0]); return null; });
+    N('SetFlags', (a) => { state.flags = iv.toNum(a[0]); return null; });
+    N('SetOutput', () => null);
+    N('New', (a) => mkLogger(''));
+    m.ns.set('LstdFlags', 3);
+    m.ns.set('Ldate', 1);
+    m.ns.set('Ltime', 2);
+    m.ns.set('Lshortfile', 16);
+    m.ns.set('Llongfile', 32);
+    m.ns.set('Lmsgprefix', 64);
+    return m;
+  });
+
+  // ---- encoding/csv ----
+  reg('encoding/csv', () => {
+    const {m, N} = mkMod('encoding/csv');
+    const readerContent = (r) => {
+      if(typeof r === 'string') return r;
+      if(r && r.__stringsReader) return r.s;
+      if(r && r.__gbuffer) return r.String();
+      if(r && r.__bytesreader) return r.data.map((c) => String.fromCharCode(c)).join('');
+      return '';
+    };
+    const normComma = (c) => (typeof c === 'number' ? String.fromCharCode(c) : String(c || ','));
+    function parseCsv(text, comma, lazyQuotes, trimLead){
+      comma = normComma(comma);
+      const rows = [];
+      let row = [], field = '', inQ = false, i = 0, wasQ = false;
+      const pushField = () => {
+        let f = field;
+        if(trimLead && !wasQ) f = f.replace(/^\s+/, '');
+        row.push(f);
+        field = ''; wasQ = false;
+      };
+      const pushRow = () => { if(row.length > 0 || field !== '' || inQ) { if(field !== '' || inQ) pushField(); if(row.length) rows.push(row); } else rows.push(row); row = []; };
+      while(i < text.length){
+        const c = text[i];
+        if(inQ){
+          if(c === '"'){
+            if(text[i+1] === '"'){ field += '"'; i += 2; continue; }
+            inQ = false; wasQ = true; i++; continue;
+          }
+          field += c; i++; continue;
+        }
+        if(c === '"' && field === ''){ inQ = true; i++; continue; }
+        if(c === comma){ pushField(); i++; continue; }
+        if(c === '\n'){ pushRow(); i++; continue; }
+        if(c === '\r'){ if(text[i+1] === '\n'){ pushRow(); i += 2; } else { pushRow(); i++; } continue; }
+        field += c; i++;
+      }
+      if(field !== '' || inQ || wasQ) pushField();
+      if(row.length) rows.push(row);
+      return rows;
+    }
+    const quoteField = (f, comma) => {
+      const cm = normComma(comma);
+      const needs = f.includes(cm) || f.includes('"') || f.includes('\n') || f.includes('\r');
+      if(!needs) return f;
+      return '"' + f.replace(/"/g, '""') + '"';
+    };
+    N('NewReader', (a) => {
+      const content = readerContent(a[0]);
+      const r = {
+        __gprops: true,
+        Comma: ',', LazyQuotes: false, TrimLeadingSpace: false, FieldsPerRecord: 0,
+        ReadAll(){ return parseCsv(content, this.Comma, this.LazyQuotes, this.TrimLeadingSpace); },
+        Read(){
+          const rows = parseCsv(content, this.Comma, this.LazyQuotes, this.TrimLeadingSpace);
+          this.__idx = (this.__idx || 0);
+          if(this.__idx >= rows.length) return new GTuple([null, false]);
+          const row = rows[this.__idx++];
+          return new GTuple([row, true]);
+        },
+      };
+      return r;
+    });
+    N('NewWriter', (a) => {
+      let w = a[0];
+      if(w && w.__ptr) w = w.cell.v;   // &buf 传入指针 → 解引用
+      const writeStr = (str) => {
+        if(w && w.__gbuffer){ w.WriteString(str); return; }
+        if(w && w.__stringsBuilder){ w.parts.push(str); return; }
+        if(w && (w.__pystdoutG || w.__pystderrG)){ iv.out(str); return; }
+      };
+      return {
+        __gprops: true,
+        Comma: ',',
+        Write(row){ const cm = normComma(this.Comma); writeStr(row.map((f) => quoteField(iv.gStr(f), cm)).join(cm) + '\n'); return null; },
+        WriteAll(rows){ for(const row of rows) this.Write(row); return null; },
+        Flush(){ return null; },
+        Error(){ return null; },
+      };
+    });
+    const errSyntax = new GError('csv: syntax error');
+    m.ns.set('ErrQuote', new GError('csv: bare quote'));
+    m.ns.set('ErrFieldCount', new GError('csv: wrong number of fields'));
+    return m;
+  });
+
+  // ---- path/filepath + path ----
+  const filepathReg = (modName) => reg(modName, () => {
+    const {m, N} = mkMod(modName);
+    const isSep = (c) => c === '/';
+    const clean = (p) => {
+      if(p === '') return '.';
+      const rooted = p[0] === '/';
+      let out = [];
+      for(const seg of p.split('/')){
+        if(seg === '' || seg === '.') continue;
+        if(seg === '..'){ if(out.length && out[out.length - 1] !== '..') out.pop(); else if(!rooted) out.push('..'); continue; }
+        out.push(seg);
+      }
+      let r = out.join('/');
+      if(rooted) r = '/' + r;
+      if(r === '') return '.';
+      return r;
+    };
+    const join = (parts) => clean(parts.filter((x) => x !== '').join('/'));
+    const base = (p) => { if(p === '') return '.'; p = clean(p); if(p === '/') return '/'; const i = p.lastIndexOf('/'); return i < 0 ? p : p.slice(i + 1); };
+    const dir = (p) => { if(p === '') return '.'; p = clean(p); if(p === '/') return '/'; const i = p.lastIndexOf('/'); if(i < 0) return '.'; if(i === 0) return '/'; return p.slice(0, i); };
+    const ext = (p) => { const b = base(p); const i = b.lastIndexOf('.'); if(i <= 0) return ''; return b.slice(i); };
+    const split = (p) => { const i = p.lastIndexOf('/'); return new GTuple([i < 0 ? '' : p.slice(0, i + 1), i < 0 ? p : p.slice(i + 1)]); };
+    const isAbs = (p) => typeof p === 'string' && p.startsWith('/');
+    const match = (pat, str) => {
+      // glob: * ? [class]  转义
+      let pi = 0, si = 0, starPi = -1, starSi = -1;
+      while(si < str.length){
+        if(pi < pat.length){
+          const pc = pat[pi];
+          if(pc === '?'){ pi++; si++; continue; }
+          if(pc === '*'){ starPi = pi++; starSi = si; continue; }
+          if(pc === '['){
+            let j = pi + 1, neg = false, matched = false;
+            if(pat[j] === '^' || pat[j] === '!'){ neg = true; j++; }
+            let first = true;
+            while(j < pat.length && (pat[j] !== ']' || first)){
+              if(pat[j] === '-' && j + 1 < pat.length && pat[j+1] !== ']'){
+                if(str[si] >= pat[j-1] && str[si] <= pat[j+1]) matched = true;
+                j += 2; continue;
+              }
+              if(pat[j] === str[si]) matched = true;
+              j++; first = false;
+            }
+            if(j >= pat.length) return false;
+            if(matched !== neg){ pi = j + 1; si++; continue; }
+            // 不匹配 → 回溯到 *
+          } else if(pc === '\\' && pi + 1 < pat.length){
+            if(pat[pi + 1] === str[si]){ pi += 2; si++; continue; }
+          } else if(pc === str[si]){ pi++; si++; continue; }
+        }
+        if(starPi >= 0){ pi = starPi + 1; si = ++starSi; continue; }
+        return false;
+      }
+      while(pi < pat.length && pat[pi] === '*') pi++;
+      return pi === pat.length;
+    };
+    const rel = (basep, targ) => {
+      const b = clean(basep).split('/'), t = clean(targ).split('/');
+      if(basep === targ) return '.';
+      let i = 0;
+      while(i < b.length && i < t.length && b[i] === t[i]) i++;
+      if(i === 0) return clean(targ);
+      const ups = b.length - i;
+      const downs = t.slice(i);
+      if(ups === 0 && downs.length === 0) return '.';
+      return [...Array(ups).fill('..'), ...downs].join('/') || '.';
+    };
+    N('Clean', (a) => clean(String(a[0])));
+    N('Join', (a) => join(a.map(String)));
+    N('Base', (a) => base(String(a[0])));
+    N('Dir', (a) => dir(String(a[0])));
+    N('Ext', (a) => ext(String(a[0])));
+    N('Split', (a) => split(String(a[0])));
+    N('IsAbs', (a) => isAbs(a[0]));
+    N('Match', (a) => match(String(a[0]), String(a[1])));
+    N('Rel', (a) => rel(String(a[0]), String(a[1])));
+    N('ToSlash', (a) => String(a[0]).replace(/\\/g, '/'));
+    N('FromSlash', (a) => String(a[0]).replace(/\//g, '\\'));
+    if(modName === 'path/filepath'){
+      N('VolumeName', () => '');
+      N('Abs', (a) => (isAbs(a[0]) ? clean(String(a[0])) : clean('/' + String(a[0]))));
+      N('Walk', (a) => { const e = new GError('filepath.Walk 需要真实文件系统 (虚拟环境不支持)'); throw e; });
+      N('WalkDir', (a) => { const e = new GError('filepath.WalkDir 需要真实文件系统 (虚拟环境不支持)'); throw e; });
+    }
+    return m;
+  });
+  filepathReg('path/filepath');
+  filepathReg('path');
+
   // ---- fmt ----
   reg('fmt', () => {
     const {m, N} = mkMod('fmt');
@@ -3225,6 +3738,14 @@ GoInterp.prototype.installStd = function(){
   // ---- bytes ----
   reg('bytes', () => {
     const {m, N} = mkMod('bytes');
+    N('Buffer', () => ({__gbuffer: true, data: [],
+      Write(p){ this.data.push(...(Array.isArray(p) ? p : [])); return Array.isArray(p) ? p.length : 0; },
+      WriteString(s){ for(const c of String(s)) this.data.push(c.charCodeAt(0)); return String(s).length; },
+      Bytes(){ return this.data; },
+      String(){ return this.data.map(x => String.fromCharCode(x)).join(''); },
+      Len(){ return this.data.length; },
+      Reset(){ this.data = []; return null; },
+    }));   // bytes.Buffer 零值构造器 (var buf bytes.Buffer 语义: 可直接使用的空缓冲)
     N('NewBuffer', (a) => ({__gbuffer: true, data: Array.isArray(a[0]) ? a[0].slice() : [],
       Write(p){ this.data.push(...(Array.isArray(p) ? p : [])); return Array.isArray(p) ? p.length : 0; },
       WriteString(s){ for(const c of String(s)) this.data.push(c.charCodeAt(0)); return String(s).length; },

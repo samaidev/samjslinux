@@ -424,6 +424,12 @@ function rustParse(src){
       return {t: 'arraylit', items};
     }
     if(t.t === '|'){ return parseClosure(); }
+    if(t.t === '||'){   // 零参闭包 || expr / || { ... } (词法把 || 合并成单 token)
+      next();
+      if(at('->')){ next(); parseType(); }
+      const body = at('{') ? parseBlock() : parseExpr();
+      return {t: 'closure', params: [], body};
+    }
     if(at('if')){ return parseIfExpr(); }
     if(at('match')){ return parseMatch(); }
     if(at('loop')){ next(); const body = parseBlock(); return {t: 'loopexpr', body}; }
@@ -1057,6 +1063,7 @@ class RustInterp {
       return {ok: true, code: 0};
     } catch(e){
       if(e instanceof RetSig) return {ok: true, code: 0};
+      if(e && e.__rsexit !== undefined) return {ok: e.__rsexit === 0, code: e.__rsexit, error: e.__rsexit === 0 ? null : e.message + '\n'};
       if(e && e.__rsdeadline) return {ok: false, code: 124, error: e.message + '\n'};
       if(e instanceof PanicSig){
         this.errOut('thread \'main\' panicked at ' + (e.msg || 'explicit panic') + '\n');
@@ -1913,8 +1920,8 @@ const arrLen = U.arrLen, arrGet = U.arrGet, arrSet = U.arrSet, makeSlice = U.mak
 /* 每类型的内建方法名集合 — 供 dispatch 判定 */
 const BUILTIN = new Map();
 const B = (t, names) => { const s = new Set(names); BUILTIN.set(t, s); };
-B('slice', ['len','is_empty','swap','to_vec','clone','contains','iter','iter_mut','into_iter','sort','sort_unstable','sort_by','sort_by_key','reverse','get','first','last','insert','remove','push','pop','clear','extend','truncate','dedup','split_at','binary_search','max','min','sum','fill','swap_remove','retain','as_slice','join','concat','repeat','windows','chunks','starts_with','ends_with','position','any','all','map','count','collect','enumerate','fold','for_each','find','filter','nth','index_of','resize']);
-B('string', ['len','is_empty','chars','bytes','trim','trim_start','trim_end','split_whitespace','split','splitn','contains','starts_with','ends_with','replace','replacen','to_string','to_uppercase','to_lowercase','push_str','push','clear','as_str','clone','parse','repeat','insert','remove','nth','eq','eq_ignore_ascii_case','find','rfind','capitalize','strip_prefix','strip_suffix','to_owned','as_bytes','into_bytes','swap','split_at','max','min','pow','abs','floor','ceil','round','sqrt','signum','rem_euclid','checked_add','count_ones','count_zeros','from_utf8','iter','rev','collect','map','filter','sum','product','enumerate','take','skip','zip','any','all','position','for_each','fold','step_by','sort','dedup_by','join']);
+B('slice', ['len','is_empty','swap','to_vec','clone','contains','iter','iter_mut','into_iter','sort','sort_unstable','sort_by','sort_by_key','reverse','get','first','last','insert','remove','push','pop','clear','extend','truncate','dedup','split_at','binary_search','max','min','sum','fill','swap_remove','retain','as_slice','join','concat','repeat','windows','chunks','starts_with','ends_with','append','split_off','position','any','all','map','count','collect','enumerate','fold','for_each','find','filter','nth','index_of','resize']);
+B('string', ['len','is_empty','chars','bytes','trim','trim_start','trim_end','split_whitespace','split','splitn','contains','starts_with','ends_with','replace','replacen','to_string','to_uppercase','to_lowercase','push_str','push','clear','as_str','clone','parse','repeat','insert','remove','nth','eq','eq_ignore_ascii_case','find','rfind','capitalize','strip_prefix','strip_suffix','to_owned','as_bytes','into_bytes','swap','split_at','split_once','rsplit_once','rsplit','lines','max','min','pow','abs','floor','ceil','round','sqrt','signum','rem_euclid','checked_add','count_ones','count_zeros','from_utf8','iter','rev','collect','map','filter','sum','product','enumerate','take','skip','zip','any','all','position','for_each','fold','step_by','sort','dedup_by','join']);
 B('number', ['pow','abs','min','max','sqrt','floor','ceil','round','signum','rem_euclid','trunc','fract','to_string','clone','isqrt','checked_pow','wrapping_add','rotate_left','rotate_right','count_ones','leading_zeros','abs_diff','div_euclid']);
 B('map', ['insert','get','contains_key','remove','len','is_empty','keys','values','iter','entry','clear','clone','get_key_value','retain']);
 B('set', ['insert','contains','remove','len','is_empty','iter','clear','clone','union','to_vec']);
@@ -2011,6 +2018,8 @@ RustInterp.prototype.builtinMethod = function(v, rtype, name, args){
       case 'clear': { const a = v; if(Array.isArray(a)) a.length = 0; return null; }
       case 'truncate': { const a = v; if(Array.isArray(a)) a.length = Math.max(0, A(0)); return null; }
       case 'extend': { const a = v; if(!Array.isArray(a)) return null; const src = A(0); const arr = src && src.__rsiter ? src.a : U.sliceToVec(src); a.push(...arr); return null; }
+      case 'append': { const a = v; const b = A(0); if(!Array.isArray(a) || !Array.isArray(b)) return null; a.push(...b); b.length = 0; return null; }
+      case 'split_off': { const a = v; if(!Array.isArray(a)) return null; const at = U.derefVal(A(0)) || 0; const tail = a.splice(at); return tail; }
       case 'dedup': { const a = v; if(Array.isArray(a)){ const w = []; for(const x of a){ if(!w.length || !U.rustEq(w[w.length-1], x)) w.push(x); } a.length = 0; a.push(...w); } return null; }
       case 'split_at': { const m = A(0); const all = U.sliceToVec(v); return new RTuple([all.slice(0, m), U.makeSlice(v, m, arrLen(v))]); }
       case 'binary_search': {
@@ -2066,6 +2075,26 @@ RustInterp.prototype.builtinMethod = function(v, rtype, name, args){
       case 'split': {
         const sep = A(0);
         return new RIter(s.split(sep));
+      }
+      case 'split_once': {
+        const sep = A(0);
+        const i = s.indexOf(sep);
+        if(i < 0) return iv.optNone();
+        return iv.opt(new RTuple([s.slice(0, i), s.slice(i + sep.length)]));
+      }
+      case 'rsplit_once': {
+        const sep = A(0);
+        const i = s.lastIndexOf(sep);
+        if(i < 0) return iv.optNone();
+        return iv.opt(new RTuple([s.slice(0, i), s.slice(i + sep.length)]));
+      }
+      case 'rsplit': {
+        const sep = A(0);
+        return new RIter(s.split(sep).reverse());
+      }
+      case 'lines': {
+        const ls = s.split('\n').filter((x, i, a) => i === a.length - 1 && x === '' ? false : true);
+        return new RIter(ls);
       }
       case 'splitn': { const n = A(0); const sep = A(1); const parts = s.split(sep); if(parts.length > n){ const tail = parts.slice(n - 1).join(sep); return new RIter(parts.slice(0, n - 1).concat([tail])); } return new RIter(parts); }
       case 'contains': return s.includes(A(0));
@@ -2222,6 +2251,8 @@ RustInterp.prototype.builtinMethod = function(v, rtype, name, args){
         case 'and_then': return v.variant === 'Some' ? iv.retOf(args[0], [some]) : v;
         case 'or': return v.variant === 'Some' ? v : A(0);
         case 'ok_or': return v.variant === 'Some' ? iv.okEnum(some) : iv.errEnum(A(0));
+        case 'or_else': return v.variant === 'Some' ? v : iv.retOf(args[0], []);
+        case 'xor': return (v.variant === 'Some') !== (U.derefVal(A(0)) && U.derefVal(A(0)).variant === 'Some') ? v : iv.optNone();
         case 'iter': return v.variant === 'Some' ? new RIter([some]) : new RIter([]);
         case 'as_ref': case 'clone': case 'copied': case 'cloned': return v;
         case 'filter': return v.variant === 'Some' && U.truthy(iv.retOf(args[0], [some])) ? v : iv.optNone();
@@ -2233,6 +2264,8 @@ RustInterp.prototype.builtinMethod = function(v, rtype, name, args){
       switch(name){
         case 'unwrap': case 'expect': if(v.variant === 'Ok') return ok; throw new PanicSig('called `Result::unwrap()` on an `Err` value: ' + iv.strOf(errv));
         case 'unwrap_or': return v.variant === 'Ok' ? ok : A(0);
+        case 'unwrap_or_else': return v.variant === 'Ok' ? ok : iv.retOf(args[0], [errv]);
+        case 'unwrap_or_default': return v.variant === 'Ok' ? ok : 0;
         case 'is_ok': return v.variant === 'Ok';
         case 'is_err': return v.variant === 'Err';
         case 'map': return v.variant === 'Ok' ? iv.okEnum(iv.retOf(args[0], [ok])) : v;
@@ -2761,7 +2794,69 @@ RustInterp.prototype.assocCall = function(tn, fn, args){
   if(mm && mm.has(fn)) return this.invokeMethodSync(new RSObj(tn), fn, args);
   return this.assocNew(tn, fn, args);
 };
+/* ---------- std::fs / std::process / std::env 虚拟实现 ---------- */
+const RS_NATIVE_MODS = {
+  fs: {
+    write(args, iv){ const p = U.derefVal(args[0]); const d = U.derefVal(args[1]);
+      const store = iv.__rfs || (iv.__rfs = new Map());
+      const content = Array.isArray(d) ? d : String(d);
+      store.set(p, content);
+      return iv.okEnum(null);
+    },
+    read_to_string(args, iv){ const p = U.derefVal(args[0]);
+      const store = iv.__rfs || (iv.__rfs = new Map());
+      if(!store.has(p)) return iv.errEnum('os error 2 (文件不存在: ' + p + ' — 可经 Rust.run({files:{...}}) 预置)');
+      const v = store.get(p);
+      return iv.okEnum(Array.isArray(v) ? v.map((c) => String.fromCharCode(c)).join('') : String(v));
+    },
+    read(args, iv){ const p = U.derefVal(args[0]);
+      const store = iv.__rfs || (iv.__rfs = new Map());
+      if(!store.has(p)) return iv.errEnum('os error 2 (文件不存在: ' + p + ')');
+      const v = store.get(p);
+      return iv.okEnum(Array.isArray(v) ? v.slice() : [...String(v)].map((c) => c.charCodeAt(0)));
+    },
+    exists(args, iv){ const p = U.derefVal(args[0]);
+      const store = iv.__rfs || (iv.__rfs = new Map());
+      return store.has(p);
+    },
+    remove_file(args, iv){ const p = U.derefVal(args[0]);
+      const store = iv.__rfs || (iv.__rfs = new Map());
+      if(!store.has(p)) return iv.errEnum('os error 2 (文件不存在: ' + p + ')');
+      store.delete(p);
+      return iv.okEnum(null);
+    },
+    create_dir_all(){ return RustInterp.prototype.okEnum.call(null, null); },
+    write_all(args, iv){ return RS_NATIVE_MODS.fs.write(args, iv); },
+    canonicalize(args, iv){ const p = U.derefVal(args[0]);
+      const store = iv.__rfs || (iv.__rfs = new Map());
+      if(!store.has(p)) return iv.errEnum('os error 2');
+      return iv.okEnum(p);
+    },
+  },
+  process: {
+    exit(args, iv){ const code = U.derefVal(args[0]) || 0;
+      const e = new Error('__process_exit:' + code);
+      e.__rsexit = code;
+      throw e;
+    },
+    abort(){ const e = new Error('__process_exit:101'); e.__rsexit = 101; throw e; },
+  },
+  env: {
+    args(args, iv){ const a = (iv && iv.__rsargs) || ['prog']; return a.slice(); },
+    var(args){ const k = U.derefVal(args[0]); const v = (globalThis.__rsenv || {})[String(k)]; return v === undefined ? RustInterp.prototype.errEnum.call(null, 'not found') : RustInterp.prototype.okEnum.call(null, v); },
+    set_var(args){ const k = String(U.derefVal(args[0])); const v = String(U.derefVal(args[1])); (globalThis.__rsenv || (globalThis.__rsenv = {}))[k] = v; return null; },
+  },
+  io: {
+    Error(args, iv){ return RustInterp.prototype.okEnum.call(null, String(U.derefVal(args[0]) || 'io error')); },
+  },
+};
 RustInterp.prototype.assocNew = function(tn, fn, args){
+  const rmod = RS_NATIVE_MODS[tn];
+  if(rmod){
+    const f = rmod[fn];
+    if(f){ return f(args, this); }
+    throw new PanicSig('未知的关联函数 ' + tn + '::' + fn);
+  }
   if(fn === 'new' || fn === 'with_capacity'){
     if(tn === 'HashMap') return new RMap();
     if(tn === 'HashSet') return {__rsset: true, s: new Set()};
@@ -2815,6 +2910,11 @@ globalThis.Rust = {
   version: '1-samjs',
   async run(o){
     const interp = new RustInterp(o);
+    if(o && o.files){
+      const store = interp.__rfs || (interp.__rfs = new Map());
+      for(const k of Object.keys(o.files)) store.set(k, o.files[k]);
+    }
+    if(o && o.args) interp.__rsargs = ['prog'].concat(o.args);
     return await interp.runTop(o.code);
   },
   supported(){ return true; },

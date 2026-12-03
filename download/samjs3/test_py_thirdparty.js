@@ -312,6 +312,11 @@ T('iris 真实数据完整 sklearn 工作流', [
   'print("best-acc:", round(best, 3), "all-positive:", best > 0.5)',
 ].join('\n'), 'all-positive: True');
 
+T("scipy install + integrate.quad", "import pip\npip.install('scipy')\nfrom scipy.integrate import quad\nv, err = quad(lambda x: x * x, 0.0, 3.0)\nprint(abs(v - 9.0) < 1e-8, err < 1e-6)", "True True");
+T("scipy.optimize", "import pip\npip.install('scipy')\nfrom scipy.optimize import minimize_scalar, brentq\nx, fx = minimize_scalar(lambda x: (x - 2.5) ** 2 + 1.0)\nprint(abs(x - 2.5) < 1e-6, abs(fx - 1.0) < 1e-9)\nr = brentq(lambda x: x ** 3 - 8.0, 0.0, 5.0)\nprint(abs(r - 2.0) < 1e-9)", "True True");
+T("scipy.linalg", "import pip\npip.install('scipy')\nfrom scipy.linalg import solve, det, inv\nA = [[2.0, 1.0], [1.0, 3.0]]\nb = [3.0, 5.0]\nx = solve(A, b)\nprint(abs(x[0] - 0.8) < 1e-9 and abs(x[1] - 1.4) < 1e-9)\nprint(abs(det(A) - 5.0) < 1e-12)\nAi = inv(A)\nprint(abs(Ai[0][0] - 0.6) < 1e-9 and abs(Ai[1][1] - 0.4) < 1e-9)", "True");
+T("scipy.stats.norm", "import pip\npip.install('scipy')\nfrom scipy.stats import norm\nprint(abs(norm.cdf(1.959964) - 0.975) < 1e-6)\nprint(abs(norm.ppf(0.975) - 1.959964) < 1e-4)\nprint(abs(norm.pdf(0.0) - 0.3989422804) < 1e-9)", "True");
+T("scipy.special", "import pip\npip.install('scipy')\nfrom scipy.special import erf, gamma, gammaln\nprint(abs(erf(1.0) - 0.8427007929) < 1e-6)\nprint(abs(gamma(5.0) - 24.0) < 1e-9)\nprint(abs(gammaln(100.0) - 359.13420537) < 0.01)", "True");
 console.log('==== py 第三方库测试汇总: ' + pass + ' 通过, ' + fail + ' 失败 ====');
 if(fails.length) console.log('失败项: ' + fails.join(' | '));
 process.exit(fail ? 1 : 0);

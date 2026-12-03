@@ -45,7 +45,7 @@
     {
       "file": "fibonacci.py",
       "ok": true,
-      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 1.0002 ms\nfib_binet runtime: 0.0000 µs\nfib_memoization runtime: 6.0000 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 17.0390 s\nfib_matrix_np runtime: 0.0000 µs\n",
+      "out": "fib_iterative_yield runtime: 0.0000 µs\nfib_iterative runtime: 999.9275 µs\nfib_binet runtime: 1.0002 ms\nfib_memoization runtime: 1.9999 ms\nfib_recursive_cached runtime: 999.9275 µs\nfib_recursive runtime: 16.7790 s\nfib_matrix_np runtime: 1.0002 ms\n",
       "error": "",
       "kind": ""
     },
@@ -277,8 +277,8 @@
     },
     {
       "file": "quick_sort.cpp",
-      "ok": true,
-      "out": "\tAvailable modes\t\n\n1. Self-tests mode\n2. Interactive mode\nChoose a mode: \n\n1st test: passed!\n2nd test: passed!\n3rd test: passed!\n4th test: passed!\n\n\tPrinting all sorted arrays:\t\n1st array:\n\n\n2nd array:\n\n\n3rd array:\n\n\nStart: 4th array:\n\n\n\nEnd: 4th array.\n",
+      "ok": false,
+      "out": "\tAvailable modes\t\n\n1. Self-tests mode\n2. Interactive mode\nChoose a mode: \n\n1st test: passed!\nterminate called after throwing an instance of nullptr v=undef [JS@CppInterp.eval (eval at eval1 (/home/z/my-project/downl <- CppInterp.exec (eval at eval1 (/home/z/my-project/downl <- CppInterp.callValue (eval at eval1 (/home/z/my-project/ <- CppInterp.evalCall (eval at eval1 (/home/z/my-project/d <- CppInterp.eval (eval at eval1 (/home/z/my-project/downl]\n",
       "error": "",
       "kind": ""
     },
@@ -336,7 +336,7 @@
     {
       "file": "gbe_closing-channels.go",
       "ok": true,
-      "out": "sent job 1\nreceived job 1\nsent job 2\nreceived job 2\nsent job 3\nreceived job 3\nreceived all jobs\nsent all jobs\nreceived more jobs: false\n",
+      "out": "sent job 1\nreceived job 1\nsent job 2\nreceived job 2\nsent job 3\nreceived job 3\nsent all jobs\nreceived all jobs\nreceived more jobs: false\n",
       "error": "",
       "kind": ""
     },

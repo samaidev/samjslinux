@@ -15,7 +15,8 @@ async function T(name, code, expect, opts){
     return;
   }
   const out = cap.join('');
-  const ok = r.ok && (!expect || (Array.isArray(expect) ? expect.every((x) => out.includes(x)) : out.includes(expect)));
+  const okOut = Array.isArray(expect) ? expect.every((x) => out.includes(x)) : out.includes(expect);
+  const ok = typeof expect === 'string' && expect.startsWith('~') ? out.includes(expect.slice(1)) : (r.ok && (!expect || okOut));
   if(ok) pass++;
   else {
     fail++; fails.push(name);
@@ -345,6 +346,81 @@ func main() {
   fmt.Println(err != nil, json.Valid([]byte("[1,2]")))
 }`, 'true true');
 
+  await T('slices.Sort', `package main
+import ("fmt"; "slices")
+func main(){ s := []int{3,1,2}; slices.Sort(s); fmt.Println(s) }`, '[1 2 3]');
+  await T('slices.SortFunc+Contains/Index', `package main
+import ("fmt"; "slices")
+func main(){ s := []string{"pear","apple","fig"}
+  slices.SortFunc(s, func(a, b string) int { return len(a) - len(b) })
+  fmt.Println(s, slices.Contains(s, "fig"), slices.Index(s, "apple")) }`, '[fig pear apple] true 2');
+  await T('slices.BinarySearch+Compact', `package main
+import ("fmt"; "slices")
+func main(){ s := []int{1,2,2,3,5}
+  i, found := slices.BinarySearch(s, 3)
+  fmt.Println(i, found, slices.Compact(s))
+  c := slices.Clone(s); fmt.Println(len(c))
+  fmt.Println(slices.Insert([]int{1,5}, 1, 2, 3, 4))
+  fmt.Println(slices.Delete([]int{1,2,3,4}, 1, 3)) }`, '3 true [1 2 3 5]');
+  await T('slices.Equal/Min/Max/Concat', `package main
+import ("fmt"; "slices")
+func main(){ a := []int{1,2}; b := []int{1,2}
+  fmt.Println(slices.Equal(a,b), slices.Min(3,1,2), slices.Max(3,1,2), slices.Concat(a, []int{9})) }`, 'true 1 3 [1 2 9]');
+  await T('maps.Keys/Values/Clone', `package main
+import ("fmt"; "maps")
+func main(){ m := map[string]int{"a":1,"b":2}
+  ks := maps.Keys(m); vs := maps.Values(m)
+  fmt.Println(len(ks), len(vs), maps.Clone(m)["a"]) }`, '2 2 1');
+  await T('cmp.Compare/Less', `package main
+import ("fmt"; "cmp")
+func main(){ fmt.Println(cmp.Compare(2, 1), cmp.Compare(1, 1), cmp.Compare(1, 2), cmp.Less(1, 2)) }`, '1 0 -1 true');
+  await T('context.WithCancel', `package main
+import ("fmt"; "context")
+func main(){ ctx, cancel := context.WithCancel(context.Background())
+  fmt.Println(ctx.Err())
+  cancel()
+  _, ok := <-ctx.Done()
+  fmt.Println(ctx.Err() != nil, !ok) }`, '<nil>');
+  await T('context.WithValue', `package main
+import ("fmt"; "context")
+func main(){ ctx := context.WithValue(context.Background(), "k", 42)
+  fmt.Println(ctx.Value("k"), ctx.Value("nope")) }`, '42');
+  await T('log.Print* 时间戳前缀', `package main
+import "log"
+func main(){ log.SetPrefix("[app] "); log.Printf("x=%d y=%s", 3, "hi") }`, '[app]');
+  await T('log.Fatal 退出码', `package main
+import "log"
+func main(){ log.Fatal("bye") }`, '~bye');
+  await T('csv.Reader ReadAll', `package main
+import ("encoding/csv"; "fmt"; "strings")
+func main(){ r := csv.NewReader(strings.NewReader("a,b\\n1,\\"2,\\"2\\"\\n"))
+  rows := r.ReadAll()
+  fmt.Println(len(rows), rows[0], rows[1]) }`, '2');
+  await T('csv.Reader 自定义分隔符', `package main
+import ("encoding/csv"; "fmt"; "strings")
+func main(){ r := csv.NewReader(strings.NewReader("1;2\\n3;4\\n"))
+  r.Comma = ';'
+  for { row, ok := r.Read(); if !ok { break }; fmt.Println(row) } }`, '[1 2]');
+  await T('csv.Writer + bytes.Buffer', `package main
+import ("bytes"; "encoding/csv"; "fmt"; "os")
+func main(){ var buf bytes.Buffer
+  w := csv.NewWriter(&buf)
+  w.Write([]string{"name", "age"})
+  w.Write([]string{"li,ming", "18"})
+  w.Flush()
+  fmt.Print(buf.String()) }`, 'name,age');
+  await T('filepath.Join/Base/Ext/Dir', `package main
+import ("fmt"; "path/filepath")
+func main(){ p := filepath.Join("a", "b", "..", "c.txt")
+  fmt.Println(p, filepath.Base(p), filepath.Ext(p), filepath.Dir(p), filepath.IsAbs(p)) }`, 'a/c.txt c.txt .txt');
+  await T('filepath.Clean/Rel/Match', `package main
+import ("fmt"; "path/filepath")
+func main(){ fmt.Println(filepath.Clean("/a/b/../c//./"), filepath.Rel("/a/b", "/a/c/d"))
+  m, _ := filepath.Match("*.go", "main.go")
+  fmt.Println(m) }`, '/a/c ../c/d');
+  await T('path.Join', `package main
+import ("fmt"; "path")
+func main(){ fmt.Println(path.Join("a//b", "../c")) }`, 'a/c');
   console.log('==== GO 标准库测试汇总:', pass, '通过,', fail, '失败 ====');
   if(fails.length) console.log('失败项:', fails.join(' | '));
   process.exit(fail ? 1 : 0);

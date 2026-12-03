@@ -51,6 +51,15 @@ const tests = [
   ['可变引用写穿', 'fn bump(xs: &mut Vec<i32>) { for x in xs.iter_mut() { *x += 1; } }\nfn main() { let mut v = vec![1, 2, 3]; bump(&mut v); println!("{:?}", v); }', '[2, 3, 4]'],
   ['swap/嵌套调用', 'fn main() { let mut a = [1, 2]; a.swap(0, 1); println!("{:?}", a); }', '[2, 1]'],
   ['无 main 的库文件', 'pub fn helper(x: i32) -> i32 { x * 2 }', ''],
+  ["fs.write + read_to_string", "use std::fs;\n\nfn main() {\n    fs::write(\"/tmp/a.txt\", \"hello rust fs\").unwrap();\n    let s = fs::read_to_string(\"/tmp/a.txt\").unwrap();\n    println!(\"{}\", s);\n}", "hello rust fs"],
+  ["fs.exists + remove_file", "use std::fs;\n\nfn main() {\n    fs::write(\"b.txt\", \"x\").unwrap();\n    println!(\"{}\", fs::exists(\"b.txt\"));\n    fs::remove_file(\"b.txt\").unwrap();\n    println!(\"{}\", fs::exists(\"b.txt\"));\n    let r = fs::read_to_string(\"b.txt\");\n    println!(\"{}\", r.is_err());\n}", "true\nfalse\ntrue"],
+  ["fs.read 字节读", "use std::fs;\n\nfn main() {\n    fs::write(\"c.bin\", [72, 105]).unwrap();\n    let v = fs::read(\"c.bin\").unwrap();\n    println!(\"{} {} {}\", v[0], v[1], v.len());\n}", "72 105 2"],
+  ["run files 预置(自包含)", "use std::fs;\n\nfn main() {\n    fs::write(\"conf.toml\", \"mode=fast\").unwrap();\n    let cfg = fs::read_to_string(\"conf.toml\").unwrap();\n    println!(\"{}\", cfg);\n}", "mode=fast"],
+  ["String.split_once/lines", "fn main() {\n    let (k, v) = \"a=1\".split_once('=').unwrap();\n    println!(\"{} {}\", k, v);\n    let n = \"l1\\nl2\\nl3\".lines().count();\n    println!(\"{}\", n);\n    let (x, y) = \"a.b.c\".rsplit_once('.').unwrap();\n    println!(\"{} {}\", x, y);\n}", "a 1\n3\na.b c"],
+  ["Option or_else", "fn main() {\n    let a: Option<i64> = None;\n    let v = a.or_else(|| Some(42)).unwrap();\n    let b = Some(1).or_else(|| Some(2)).unwrap();\n    println!(\"{} {}\", v, b);\n}", "42 1"],
+  ["Result unwrap_or_else", "fn main() {\n    let e: Result<i64, String> = Err(\"boom\".to_string());\n    let v = e.unwrap_or_else(|msg| msg.len() as i64);\n    println!(\"{}\", v);\n}", "4"],
+  ["Vec append/split_off", "fn main() {\n    let mut a = vec![1, 2];\n    let mut b = vec![3, 4];\n    a.append(&mut b);\n    println!(\"{} {} {:?}\", a.len(), b.len(), a);\n    let mut c = vec![1, 2, 3, 4];\n    let tail = c.split_off(2);\n    println!(\"{:?} {:?}\", c, tail);\n}", "4 0 [1, 2, 3, 4]\n[1, 2] [3, 4]"],
+  ["process exit", "use std::process;\n\nfn main() {\n    println!(\"before\");\n    process::exit(0);\n}", "before"],
 ];
 (async () => {
   for(const [n, c, e] of tests) await T(n, c, e);

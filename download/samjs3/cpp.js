@@ -14,7 +14,7 @@ const CKW = new Set(['alignas','alignof','and','asm','auto','bool','break','case
   'register','return','short','signed','sizeof','static','static_cast','dynamic_cast',
   'const_cast','reinterpret_cast','struct','switch','template','this','throw','true','try',
   'typedef','typeid','typename','union','unsigned','using','virtual','void','volatile','while',
-  'override','std','string','vector','map','set','pair','stack','queue','priority_queue','deque',
+  'override','std','string','vector','map','set','unordered_map','unordered_set','pair','stack','queue','priority_queue','deque',
   'size_t','endl','cin','cout','cerr']);
 
 function lexCpp(src){
@@ -104,7 +104,7 @@ function lexCpp(src){
 }
 
 /* 类型名(用于声明识别) */
-const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int','list','array','domain_error','invalid_argument','length_error','out_of_range','logic_error','runtime_error','range_error','overflow_error','underflow_error','ofstream','ifstream','fstream','mt19937','default_random_engine','random_device','minstd_rand']);
+const BUILTIN_TYPES = new Set(['int','double','float','bool','char','void','long','short','unsigned','signed','auto','size_t','string','vector','map','set','unordered_map','unordered_set','pair','stack','queue','priority_queue','deque','int64_t','uint64_t','int32_t','uint32_t','int16_t','uint16_t','int8_t','uint8_t','ssize_t','intptr_t','uintptr_t','long_long','long_long_int','list','array','domain_error','invalid_argument','length_error','out_of_range','logic_error','runtime_error','range_error','overflow_error','underflow_error','ofstream','ifstream','fstream','mt19937','default_random_engine','random_device','minstd_rand']);
 
 function parseCpp(src, knownClasses){
   const toks = lexCpp(src);
@@ -155,7 +155,7 @@ function parseCpp(src, knownClasses){
     } else if(t0.t === 'auto'){
       next();
       base = 'auto';
-    } else if(t0.t === 'string' || t0.t === 'vector' || t0.t === 'map' || t0.t === 'set' || t0.t === 'pair' || t0.t === 'stack' || t0.t === 'queue' || t0.t === 'priority_queue' || t0.t === 'deque' || t0.t === 'list' || t0.t === 'array'){
+    } else if(t0.t === 'string' || t0.t === 'vector' || t0.t === 'map' || t0.t === 'set' || t0.t === 'unordered_map' || t0.t === 'unordered_set' || t0.t === 'pair' || t0.t === 'stack' || t0.t === 'queue' || t0.t === 'priority_queue' || t0.t === 'deque' || t0.t === 'list' || t0.t === 'array'){
       next();
       base = t0.t;
     } else if(t0.t === 'int' || t0.t === 'double' || t0.t === 'float' || t0.t === 'bool' || t0.t === 'char' || t0.t === 'void'){
@@ -383,7 +383,7 @@ function parseCpp(src, knownClasses){
         }
         p = save3; // 是小于号 — 回退
       }
-      if(at('{') && (e.t === 'ident') && (classSet.has(e.name) || ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','string'].includes(String(e.name).split('::').pop()))){
+      if(at('{') && (e.t === 'ident') && (classSet.has(e.name) || ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','unordered_map','unordered_set','string'].includes(String(e.name).split('::').pop()))){
         // 自定义类/容器 T{...} 复合初始化: std::vector<uint64_t>{10,14} 等
         e = parseBraceInit(e);
         continue;
@@ -1298,13 +1298,15 @@ class CppInterp {
     if(n === 'bool') return false;
     if(n === 'char') return '\0';
     if(n === 'string') return '';
-    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array'].includes(n)) return this.makeContainer(n, ty);
+    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','unordered_map','unordered_set'].includes(n)) return this.makeContainer(n, ty);
     if(ty.ptr || ty.ref) return null;
     const c = this.findClass(n);
     if(c) return this.newInstance(n, []);
     return null;
   }
   makeContainer(name, ty){
+    if(name === 'unordered_map') name = 'map';     // 哈希版与红黑版行为等价(引擎映射实现)
+    if(name === 'unordered_set') name = 'set';
     if(name === 'vector') return [];
     if(name === 'map'){
       const mp = new CppMap();
@@ -1468,14 +1470,14 @@ class CppInterp {
             if(st.type && ['int','long','short','double','float','bool','char','size_t','int64_t','uint64_t','int32_t','uint32_t'].includes(st.type.name)) v.__carray = true;
           } else if(sp.init){
             if(sp.init.t === 'ctorinit') v = this.evalCtorInit(sp.init.args, st.type, env);
-            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array'].includes(st.type.name) ? this.evalBraceContainer(st.type, sp.init.items, env) : this.eval(sp.init.items[0], env);
+            else if(sp.init.t === 'braceinit') v = st.type && ['vector','map','set','string','list','array','unordered_map','unordered_set'].includes(st.type.name) ? this.evalBraceContainer(st.type, sp.init.items, env) : this.eval(sp.init.items[0], env);
             else v = this.eval(sp.init, env);
           } else if(sp.isArray){
             v = new Array(sp.arrSize ? this.toInt(this.eval(sp.arrSize, env)) : 0).fill(this.defaultOf(st.type));
             v.__carray = true;
           } else if(st.type && !st.type.ptr && !st.type.ref && this.findClass(st.type.name)){
             v = this.construct(st.type.name, [], st.type);
-          } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(st.type.name)){
+          } else if(st.type && !st.type.ptr && !st.type.ref && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','unordered_map','unordered_set','mt19937','default_random_engine','random_device','minstd_rand'].includes(st.type.name)){
             v = this.constructContainer(st.type.name, [], st.type);
           } else v = this.defaultOf(st.type);
           const c = env.declare(sp.name, v);
@@ -1700,7 +1702,9 @@ class CppInterp {
     return null;
   }
    construct(clsName, args, ty){
-    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','mt19937','default_random_engine','random_device','minstd_rand'].includes(clsName)) return this.constructContainer(clsName, args, ty);
+    if(clsName === 'unordered_map') return this.constructContainer('map', args, ty);
+    if(clsName === 'unordered_set') return this.constructContainer('set', args, ty);
+    if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','unordered_map','unordered_set','mt19937','default_random_engine','random_device','minstd_rand'].includes(clsName)) return this.constructContainer(clsName, args, ty);
     if(clsName === 'string') return args.length ? this.toStr(args[0]) : '';
     const info = this.findClass(clsName);
     if(info) return this.initInstance(clsName, args);
@@ -1730,6 +1734,8 @@ class CppInterp {
     return v;
   }
   constructContainer(name, args, ty){
+    if(name === 'unordered_map') name = 'map';     // 哈希容器映射到 map/set 实现
+    if(name === 'unordered_set') name = 'set';
     if(name === 'vector'){
       // vector<int> v(arr + l, arr + l + n) — 指针区间构造
       if(args.length === 2 && args[0] && args[0].__ptrarith && args[1] && args[1].__ptrarith && args[0].__ptrarith === args[1].__ptrarith){
@@ -1742,7 +1748,7 @@ class CppInterp {
         let fill = args.length > 1 ? args[1] : 0;
         if(args.length === 1 && ty && ty.args && ty.args[0] && ty.args[0].type){
           const targ = ty.args[0].type;
-          if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array'].includes(targ.name)) fill = this.makeContainer(targ.name);
+          if(['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','unordered_map','unordered_set'].includes(targ.name)) fill = this.makeContainer(targ.name);
           else if(targ.name === 'string') fill = '';
         }
         // C++ 语义: 每个元素独立拷贝 (Array.fill 会共享同一引用)
@@ -1789,7 +1795,7 @@ class CppInterp {
           let fill = 0;
           const eName = eT && eT.type && eT.type.name;
           if(eName === 'string') fill = '';
-          else if(eName && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array'].includes(eName)) fill = this.makeContainer(eName);
+          else if(eName && ['vector','map','set','pair','stack','queue','priority_queue','deque','list','array','unordered_map','unordered_set'].includes(eName)) fill = this.makeContainer(eName);
           return Array.from({length: this.toInt(n2)}, () => this.deepCopyValue(fill));
         }
       }
@@ -2057,6 +2063,9 @@ class CppInterp {
     }
     const l = this.eval(e.l, env);
     const r = this.eval(e.r, env);
+    // 迭代器算术: it ± n / it - it (距离) — 真实 C++ 高频路径
+    if(l && l.__iter && isNum(r) && (op === '+' || op === '-')) return this.numAdd(l, op === '+' ? r : -r);
+    if(op === '-' && l && l.__iter && r && r.__iter) return l.pos - r.pos;
     // ostream 链
     if(op === '<<' && l && l.__ostream !== undefined){
       this.streamWrite(l, r);
@@ -3049,8 +3058,20 @@ CppInterp.prototype.installStd = function(){
     try { for(const s of f.body || []){ const r2 = run(s, env); if(r2 !== null && r2 !== undefined) result = r2; } } catch(e2){}
     return result;
   }
-  G('max', N('max', (a) => lessCmp(a[0], a[1]) ? iv.refGet(a[1]) : iv.refGet(a[0])));
-  G('min', N('min', (a) => lessCmp(a[0], a[1]) ? iv.refGet(a[0]) : iv.refGet(a[1])));
+  G('max', N('max', (a) => {
+    const arr = (Array.isArray(a[0]) && a.length === 1) ? a[0].map((x) => iv.refGet(x)) : a.map((x) => iv.refGet(x));
+    if(!arr.length) return null;
+    let r = arr[0];
+    for(const x of arr) if(lessCmp(r, x)) r = x;
+    return r;
+  }));
+  G('min', N('min', (a) => {
+    const arr = (Array.isArray(a[0]) && a.length === 1) ? a[0].map((x) => iv.refGet(x)) : a.map((x) => iv.refGet(x));
+    if(!arr.length) return null;
+    let r = arr[0];
+    for(const x of arr) if(lessCmp(x, r)) r = x;
+    return r;
+  }));
   G('max_element', N('max_element', (a) => {
     const v = containerOf(a[0]);
     if(!Array.isArray(v)) return null;
@@ -3093,6 +3114,95 @@ CppInterp.prototype.installStd = function(){
     for(const x of v) if(iv.cppEq(x, a[1])) c++;
     return c;
   }));
+  /* ---------- algorithm 补全 ---------- */
+  const iterOf = (x, fallbackV) => (x && x.__iter ? x : new CppIter(fallbackV, 0, 'vec'));
+  G('lower_bound', N('lower_bound', (a) => {
+    const v = containerOf(a[0]);
+    if(!Array.isArray(v)) return a[0];
+    const start = a[0].pos || 0, end = a.length > 1 && a[1] && a[1].__iter ? a[1].pos : v.length;
+    let lo = start, hi = end;
+    const x = iv.refGet(a[2]);
+    while(lo < hi){ const mid = (lo + hi) >> 1; if(lessCmp(v[mid], x)) lo = mid + 1; else hi = mid; }
+    return new CppIter(v, lo, 'vec');
+  }));
+  G('upper_bound', N('upper_bound', (a) => {
+    const v = containerOf(a[0]);
+    if(!Array.isArray(v)) return a[0];
+    const start = a[0].pos || 0, end = a.length > 1 && a[1] && a[1].__iter ? a[1].pos : v.length;
+    let lo = start, hi = end;
+    const x = iv.refGet(a[2]);
+    while(lo < hi){ const mid = (lo + hi) >> 1; if(!lessCmp(x, v[mid])) lo = mid + 1; else hi = mid; }
+    return new CppIter(v, lo, 'vec');
+  }));
+  G('__gcd', N('__gcd', (a) => {
+    let x = Math.abs(iv.toInt(iv.refGet(a[0]))), y = Math.abs(iv.toInt(iv.refGet(a[1])));
+    while(y){ const t = x % y; x = y; y = t; }
+    return x;
+  }));
+  G('gcd', N('gcd', (a) => {
+    let x = Math.abs(iv.toInt(iv.refGet(a[0]))), y = Math.abs(iv.toInt(iv.refGet(a[1])));
+    while(y){ const t = x % y; x = y; y = t; }
+    return x;
+  }));
+  G('minmax', N('minmax', (a) => {
+    const arr = Array.isArray(a[0]) ? a[0].map((x) => iv.refGet(x)) : a.map((x) => iv.refGet(x));
+    if(!arr.length) return new CppPair(null, null);
+    let mn = arr[0], mx = arr[0];
+    for(const x of arr){ if(lessCmp(x, mn)) mn = x; if(lessCmp(mx, x)) mx = x; }
+    return new CppPair(mn, mx);
+  }));
+  G('iota', N('iota', (a) => {
+    const v = containerOf(a[0]);
+    if(!Array.isArray(v)) return undefined;
+    let val = iv.toInt(iv.refGet(a[2]));
+    for(let i = a[0].pos || 0; i < v.length; i++) v[i] = val++;
+    return undefined;
+  }));
+  G('inner_product', N('inner_product', (a) => {
+    const v1 = containerOf(a[0]), v2 = containerOf(a[2] || a[1]);
+    if(!Array.isArray(v1) || !Array.isArray(v2)) return 0;
+    const e1 = a[1] && a[1].__iter ? a[1].pos : v1.length;   // 第一区间 [a0, a1)
+    const e2 = a.length > 3 && a[3] && a[3].__iter ? a[3].pos : v2.length;   // 第二区间起点 = a[2], 终点 = a[3]
+    const s2 = a[2] && a[2].__iter ? a[2].pos : 0;
+    let acc = a.length > 4 ? a[4] : 0;
+    for(let i = (a[0].pos || 0); i < e1 && s2 + (i - (a[0].pos || 0)) < e2; i++) acc += v1[i] * v2[s2 + (i - (a[0].pos || 0))];
+    return acc;
+  }));
+  const permNext = (v, cmp) => {
+    let i = v.length - 2;
+    while(i >= 0 && !cmp(v[i], v[i + 1])) i--;
+    if(i < 0) return false;
+    let j = v.length - 1;
+    while(!cmp(v[i], v[j])) j--;
+    const t = v[i]; v[i] = v[j]; v[j] = t;
+    for(let l = i + 1, r2 = v.length - 1; l < r2; l++, r2--){ const t2 = v[l]; v[l] = v[r2]; v[r2] = t2; }
+    return true;
+  };
+  G('next_permutation', N('next_permutation', (a) => {
+    const v = containerOf(a[0]);
+    if(!Array.isArray(v)) return false;
+    return permNext(v, (x, y) => lessCmp(x, y));
+  }));
+  G('prev_permutation', N('prev_permutation', (a) => {
+    const v = containerOf(a[0]);
+    if(!Array.isArray(v)) return false;
+    return permNext(v, (x, y) => lessCmp(y, x));
+  }));
+  const callPred = (f, x) => {
+    if(!f) return iv.truthy(x);
+    if(f.__overloads) f = iv.pickOverloadFns(f, [x]) || f;
+    if(f.__native) return iv.truthy(f.fn([x]));
+    if(f.__cppfunc) return iv.truthy(callSync(f, [x]));
+    return iv.truthy(x);
+  };
+  G('all_of', N('all_of', (a) => { const v = containerOf(a[0]); if(!Array.isArray(v)) return true; for(const x of v) if(!callPred(a[2] || a[1], x)) return false; return true; }));
+  G('any_of', N('any_of', (a) => { const v = containerOf(a[0]); if(!Array.isArray(v)) return false; for(const x of v) if(callPred(a[2] || a[1], x)) return true; return false; }));
+  G('none_of', N('none_of', (a) => { const v = containerOf(a[0]); if(!Array.isArray(v)) return true; for(const x of v) if(callPred(a[2] || a[1], x)) return false; return true; }));
+  G('count_if', N('count_if', (a) => { const v = containerOf(a[0]); if(!Array.isArray(v)) return 0; let c = 0; for(const x of v) if(callPred(a[2] || a[1], x)) c++; return c; }));
+  G('find_if', N('find_if', (a) => { const v = containerOf(a[0]); if(!Array.isArray(v)) return a[0]; for(let i = 0; i < v.length; i++) if(callPred(a[2] || a[1], v[i])) return new CppIter(v, i, 'vec'); return new CppIter(v, v.length, 'vec'); }));
+  G('find_if_not', N('find_if_not', (a) => { const v = containerOf(a[0]); if(!Array.isArray(v)) return a[0]; for(let i = 0; i < v.length; i++) if(!callPred(a[2] || a[1], v[i])) return new CppIter(v, i, 'vec'); return new CppIter(v, v.length, 'vec'); }));
+  G('is_sorted', N('is_sorted', (a) => { const v = containerOf(a[0]); if(!Array.isArray(v)) return true; for(let i = 1; i < v.length; i++) if(lessCmp(v[i], v[i - 1])) return false; return true; }));
+  G('fill', N('fill', (a) => { const v = containerOf(a[0]); if(Array.isArray(v)){ for(let i = a[0].pos || 0; i < v.length; i++) v[i] = iv.refGet(a[2] || a[1]); } return undefined; }));
   G('abs', N('abs', (a) => Math.abs(iv.refGet(a[0]))));
 
   /* ---------- cmath ---------- */

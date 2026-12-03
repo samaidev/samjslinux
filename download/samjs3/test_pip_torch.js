@@ -50,7 +50,7 @@ except ModuleNotFoundError as e:
 pip.install('torch')`, 'hint-ok');
 
 /* ---------- pip (6) ---------- */
-T('pip.search 列出虚拟源', 'import pip\nprint(pip.search()[0])', 'numpy (1.26.0-mini)');
+T('pip.search 列出虚拟源', 'import pip\nxs = [s.split(" ")[0] for s in pip.search()]\nprint("numpy" in xs and "pandas" in xs and "torch" in xs and "matplotlib" in xs and "sklearn" in xs)', 'True');
 T('pip.install + list', `
 import pip
 pip.install('numpy')

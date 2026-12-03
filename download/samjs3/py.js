@@ -2004,11 +2004,11 @@ class Interp {
     if(v && v.__pyinst){
       const im = lookupClass(v.cls, '__iter__');
       if(im){
-        const raw = callValue(bindMethod(v, im), [], {}, line);
+        const raw = callValue(getAttr(v, '__iter__', this), [], {}, line);   // getAttr 自动绑 PyNative self (bindMethod 不绑)
         if(raw && raw.__pyinst){
           const nx = lookupClass(raw.cls, '__next__');
           if(nx) return {next(){
-            try { return callValue(bindMethod(raw, nx), [], {}, line); }
+            try { return callValue(getAttr(raw, '__next__', this), [], {}, line); }
             catch(e){ if(e instanceof PyErr && (e.type === 'StopIteration' || (e.type && e.type.name === 'StopIteration'))) throw new StopIt(); throw e; }
           }};
         }
@@ -2018,7 +2018,7 @@ class Interp {
       if(gm){
         let i = 0;
         return {next(){
-          try { return callValue(bindMethod(v, gm), [i++], {}, line); }
+          try { return callValue(getAttr(v, '__getitem__', this), [i++], {}, line); }
           catch(e){ if(e instanceof PyErr && (e.type === 'IndexError' || e.type === 'StopIteration')) throw new StopIt(); throw e; }
         }};
       }
@@ -3346,7 +3346,7 @@ function installBuiltins(iv, env){
   B('id', (args) => { const v = args[0]; if(v && typeof v === 'object') return v.__id || (v.__id = (objIdSeq += 7)); return 0; });
   B('iter', (args) => iv.iterOf(args[0], 0));
   B('next', (args) => {
-    const it = args[0];
+    const it = iv.iterOf(args[0], 0);
     try { return it.next(); } catch(e){ if(e instanceof StopIt){ if(args.length > 1) return args[1]; throw new PyErr('StopIteration', ''); } throw e; }
   });
   B('callable', (args) => { const v = args[0]; return !!(v && (v.__pyfunc || v.__native || v.__pyclass || v.__bound || (v.__pyinst && lookupClass(v.cls, '__call__')))); });
@@ -3527,6 +3527,10 @@ globalThis.__pyPkgSrc.matplotlib = "# matplotlib.py — mini-matplotlib: 2D 绘�
 globalThis.__pyPkgSrc.requests = "# requests.py — mini-requests: HTTP 客户端 (纯 Python 自研实现, 宿主桥接同步网络)\n# API 对齐 requests: get/post/put/delete/head/patch/Session + Response\n# 真实 HTTP 由宿主隐藏模块 __py_http_bridge 完成 (Node: execFileSync curl 同步调用)\nimport json as _json\nimport __py_http_bridge as _hb\n\nclass RequestException:\n    def __init__(self, msg=''):\n        self.msg = msg\n\n    def __str__(self):\n        return self.msg\n\n\nclass ConnectionError(RequestException):\n    pass\n\n\nclass Timeout(RequestException):\n    pass\n\n\nclass HTTPError(RequestException):\n    pass\n\n\nclass TooManyRedirects(RequestException):\n    pass\n\nclass Response:\n    def __init__(self, status_code, headers_text, text, url, method):\n        self.status_code = status_code\n        self.url = url\n        self.method = method\n        self.text = text\n        self.headers = {}\n        for line in headers_text.split('\\n'):\n            if ':' in line:\n                k, v = line.split(':', 1)\n                self.headers[k.strip().lower()] = v.strip()\n        self.encoding = self.headers.get('content-type', '')\n        self.content = text\n        self.ok = 200 <= status_code < 400\n        self.elapsed = 0.0\n        self.history = []\n\n    def json(self, **kwargs):\n        try:\n            return _json.loads(self.text)\n        except Exception as e:\n            raise ValueError('Response.json(): 非 JSON 响应 (' + str(e) + ')')\n\n    def raise_for_status(self):\n        if self.status_code >= 400:\n            reason = self.headers.get('x-reason', '')\n            msg = str(self.status_code) + (' ' + reason if reason else '') + ' Error for url: ' + self.url\n            raise HTTPError(msg)\n        return self\n\n    def iter_lines(self):\n        return iter(self.text.split('\\n'))\n\n    def close(self):\n        return None\n\n    def __repr__(self):\n        return '<Response [' + str(self.status_code) + ']>'\n\n\ndef _do(method, url, headers=None, data=None, jsn=None, params=None, timeout=30, _redirects=0):\n\n    full = str(url)\n    if params:\n        pairs = list(params.items())\n        if pairs:\n            q = []\n            for k, v in pairs:\n                q.append(str(k) + '=' + str(v).replace(' ', '%20').replace('&', '%26').replace('#', '%23'))\n            full = full + ('&' if '?' in full else '?') + '&'.join(q)\n    body = None\n    hdrs = []\n    if headers:\n        for k, v in headers.items():\n            hdrs.append([str(k), str(v)])\n    if jsn is not None:\n        body = _json.dumps(jsn)\n        hdrs.append(['Content-Type', 'application/json'])\n    elif data is not None:\n        if isinstance(data, dict):\n            body = '&'.join(str(k) + '=' + str(v).replace(' ', '%20') for k, v in data.items())\n            hdrs.append(['Content-Type', 'application/x-www-form-urlencoded'])\n        else:\n            body = str(data)\n    if 'User-Agent' not in str(headers or ''):\n        hdrs.append(['User-Agent', 'samjs-mini-requests/2.31'])\n    try:\n        status, htext, text = _hb.request(method.upper(), full, hdrs, body, timeout)\n    except RequestException:\n        raise\n    except Exception as e:\n        raise ConnectionError('requests: 连接失败 (' + str(e) + ')')\n    r = Response(int(status), htext, text, full, method.upper())\n    # 自动跟随重定向 (最多 10 次, 对齐 requests 默认)\n    if r.status_code in (301, 302, 303, 307, 308) and 'location' in r.headers:\n        if _redirects >= 10:\n            raise TooManyRedirects('requests: 重定向超过 10 次')\n        loc = r.headers['location']\n        if loc.startswith('/'):\n            slash = full.find('/', full.find('//') + 2)\n            loc = full[:slash] + loc if slash > 0 else loc\n        return _do('GET' if r.status_code in (301, 302, 303) else method.upper(), loc,\n                   headers=headers, data=None, jsn=None, params=None,\n                   timeout=timeout, _redirects=_redirects + 1)\n    return r\n\n\ndef get(url, params=None, headers=None, timeout=30):\n    return _do('get', url, headers=headers, params=params, timeout=timeout)\n\n\ndef post(url, data=None, json=None, headers=None, params=None, timeout=30):\n    return _do('post', url, headers=headers, data=data, jsn=json, params=params, timeout=timeout)\n\n\ndef put(url, data=None, json=None, headers=None, timeout=30):\n    return _do('put', url, headers=headers, data=data, jsn=json, timeout=timeout)\n\n\ndef patch(url, data=None, json=None, headers=None, timeout=30):\n    return _do('patch', url, headers=headers, data=data, jsn=json, timeout=timeout)\n\n\ndef delete(url, headers=None, timeout=30):\n    return _do('delete', url, headers=headers, timeout=timeout)\n\n\ndef head(url, headers=None, timeout=30):\n    return _do('head', url, headers=headers, timeout=timeout)\n\n\ndef options(url, headers=None, timeout=30):\n    return _do('options', url, headers=headers, timeout=timeout)\n\n\nclass Session:\n    def __init__(self):\n        self.headers = {}\n        self.cookies = {}\n\n    def request(self, method, url, **kwargs):\n        headers = dict(self.headers)\n        if 'headers' in kwargs and kwargs['headers']:\n            headers.update(kwargs['headers'])\n        kwargs['headers'] = headers\n        r = _do(method, url, **kwargs)\n        sc = r.headers.get('set-cookie', '')\n        if sc:\n            kv = sc.split(';')[0]\n            if '=' in kv:\n                k, v = kv.split('=', 1)\n                self.cookies[k.strip()] = v.strip()\n        return r\n\n    def get(self, url, **kwargs):\n        return self.request('get', url, **kwargs)\n\n    def post(self, url, **kwargs):\n        return self.request('post', url, **kwargs)\n\n    def put(self, url, **kwargs):\n        return self.request('put', url, **kwargs)\n\n    def delete(self, url, **kwargs):\n        return self.request('delete', url, **kwargs)\n\n    def close(self):\n        return None\n\n    def __enter__(self):\n        return self\n\n    def __exit__(self, *a):\n        return False\n";
 
 
+
+
+
+globalThis.__pyPkgSrc.scipy = "# scipy.py — mini-scipy: 数值积分/优化求根/线性代数/统计分布/特殊函数 (纯 Python 自研实现)\n# API 对齐 scipy 核心: integrate.quad / optimize.minimize_scalar·golden·brentq\n# / linalg.solve·det·inv·norm / stats.norm (冻结分布实例) / special.erf·gamma·gammaln\n# 内部纯列表与 math 实现; numpy 数组经 _tolist 归一化后统一处理\nimport math\n\n\n# ---------- 归一化 ----------\ndef _tolist(x):\n    if x is None:\n        return None\n    if isinstance(x, list):\n        return x\n    if hasattr(x, 'tolist'):\n        return x.tolist()\n    return list(x)\n\n\ndef _mat(A):\n    A = _tolist(A)\n    out = []\n    for row in A:\n        if isinstance(row, list):\n            out.append([float(v) for v in row])\n        else:\n            out.append([float(row)])\n    return out\n\n\n# ---------- special: erf / gamma / gammaln ----------\ndef _erf(x):\n    # Abramowitz & Stegun 7.1.26 双段近似 (|err| < 7.5e-8 / 1.5e-7)\n    ax = abs(x)\n    if ax < 3.0:\n        t = 1.0 / (1.0 + 0.3275911 * ax)\n        y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-ax * ax)\n        return y if x >= 0 else -y\n    return 1.0 if x >= 0 else -1.0\n\n\ndef _gamma(x):\n    # Lanczos 近似 (g=7, n=9)\n    if x < 0.5:\n        return math.pi / (math.sin(math.pi * x) * _gamma(1.0 - x))\n    x -= 1.0\n    g = [\n        0.99999999999980993, 676.5203681218851, -1259.1392167224028,\n        771.32342877765313, -176.61502916214059, 12.507343278686905,\n        -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,\n    ]\n    a = g[0]\n    t = x + 7.5\n    for i in range(1, 9):\n        a += g[i] / (x + i)\n    return math.sqrt(2.0 * math.pi) * math.pow(t, x + 0.5) * math.exp(-t) * a\n\n\ndef _gammaln(x):\n    # x > 0: log|Γ(x)|; 含 Lanczos 常数\n    if x <= 0:\n        v = _gamma(x)\n        return math.log(abs(v))\n    x -= 1.0\n    g = [\n        0.99999999999980993, 676.5203681218851, -1259.1392167224028,\n        771.32342877765313, -176.61502916214059, 12.507343278686905,\n        -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,\n    ]\n    a = g[0]\n    t = x + 7.5\n    for i in range(1, 9):\n        a += g[i] / (x + i)\n    return 0.5 * math.log(2.0 * math.pi) + (x + 0.5) * math.log(t) - t + math.log(a)\n\n\n# ---------- integrate: 自适应 Simpson ----------\ndef quad(func, a, b, eps=1e-10):\n    # 返回 (积分值, 误差估计) — 递归自适应 Simpson\n    a = float(a)\n    b = float(b)\n\n    def simpson(fa, fm, fb, a_, b_):\n        return (b_ - a_) / 6.0 * (fa + 4.0 * fm + fb)\n\n    def adapt(a_, b_, fa, fm, fb, whole, depth):\n        c = (a_ + b_) / 2.0\n        fl = func((a_ + c) / 2.0)\n        fr = func((c + b_) / 2.0)\n        left = simpson(fa, fl, fm, a_, c)\n        right = simpson(fm, fr, fb, c, b_)\n        if depth > 50 or abs(left + right - whole) < 15.0 * eps:\n            return left + right, (left + right - whole) / 15.0\n        l1, e1 = adapt(a_, c, fa, fl, fm, left, depth + 1)\n        l2, e2 = adapt(c, b, fm, fr, fb, right, depth + 1)\n        return l1 + l2, e1 + e2\n\n    if a == b:\n        return 0.0, 0.0\n    fa = func(a)\n    fb = func(b)\n    fm = func((a + b) / 2.0)\n    whole = simpson(fa, fm, fb, a, b)\n    val, err = adapt(a, b, fa, fm, fb, whole, 0)\n    return val, abs(err)\n\n\n# ---------- optimize ----------\ndef golden(func, brack=None, tol=1e-10):\n    # 黄金分割一维极小化; brack=(a, b) 或默认以 0 附近搜索\n    if brack is None:\n        brack = (0.0, 1.0)\n    a, b = float(brack[0]), float(brack[1])\n    gr = 0.6180339887498949\n    c = b - gr * (b - a)\n    d = a + gr * (b - a)\n    fc, fd = func(c), func(d)\n    while abs(b - a) > tol * (abs(c) + abs(d) + 1e-9):\n        if fc < fd:\n            b, d, fd = d, c, fc\n            c = b - gr * (b - a)\n            fc = func(c)\n        else:\n            a, c, fc = c, d, fd\n            d = a + gr * (b - a)\n            fd = func(d)\n    x = (a + b) / 2.0\n    return x, func(x)\n\n\ndef _expand_bracket(func, x0, h):\n    # 数值经典 (Numerical Recipes): 黄金比外扩直至三点 a<b<c 且 f(b) 同时低于两端\n    g = 1.6180339887498949\n    a, b = x0 - h, x0 + h\n    fa, fb = func(a), func(b)\n    if fa < fb:\n        a, b, fa, fb = b, a, fb, fa\n    for _ in range(90):\n        c = b + g * (b - a)\n        fc = func(c)\n        if fb <= fa and fb <= fc:\n            return (a, c) if a < c else (c, a)\n        a, fa = b, fb\n        b, fb = c, fc\n    return (a - h, b + h)\n\n\ndef minimize_scalar(func, bounds=None, method='golden'):\n    if bounds is not None:\n        return golden(func, bounds)\n    # 无界: 下坡扩张括住极小值再黄金分割\n    brack = _expand_bracket(func, 1.0, 0.5)\n    return golden(func, brack)\n\n\ndef brentq(func, a, b, xtol=1e-12):\n    # 带符号变化的区间求根 (二分 + 割线加速)\n    a = float(a)\n    b = float(b)\n    fa, fb = func(a), func(b)\n    if fa * fb > 0:\n        raise ValueError('f(a) 与 f(b) 必须异号 (got ' + str(fa) + ', ' + str(fb) + ')')\n    c, fc = a, fa\n    for _ in range(200):\n        if abs(b - a) < xtol:\n            break\n        # 割线/逆二次插值安全步, 否则二分\n        m = (a + b) / 2.0\n        if fa != fc and fb != fc:\n            # 逆二次插值\n            l0 = (a * fb * fc) / ((fa - fb) * (fa - fc))\n            l1 = (b * fa * fc) / ((fb - fa) * (fb - fc))\n            l2 = (c * fa * fb) / ((fc - fa) * (fc - fb))\n            x = l0 + l1 + l2\n        else:\n            x = m\n        if x < min(a, b) or x > max(a, b) or abs(x - b) >= abs(b - a) / 2.0:\n            x = m\n        fx = func(x)\n        if fa * fx < 0:\n            b, fb = x, fx\n        else:\n            a, fa = x, fx\n        c, fc = a, fa\n    return (a + b) / 2.0\n\n\n# ---------- linalg ----------\ndef _lu_copy(A):\n    return [list(r) for r in _mat(A)]\n\n\ndef solve(A, b):\n    # 高斯消元 + 部分主元; A 为方阵\n    A = _lu_copy(A)\n    b = [float(v) for v in _tolist(b)]\n    n = len(A)\n    for col in range(n):\n        p = col\n        for r in range(col + 1, n):\n            if abs(A[r][col]) > abs(A[p][col]):\n                p = r\n        if abs(A[p][col]) < 1e-14:\n            raise ValueError('矩阵奇异, 无法求解')\n        A[col], A[p] = A[p], A[col]\n        b[col], b[p] = b[p], b[col]\n        for r in range(col + 1, n):\n            fac = A[r][col] / A[col][col]\n            for c in range(col, n):\n                A[r][c] -= fac * A[col][c]\n            b[r] -= fac * b[col]\n    x = [0.0] * n\n    for i in range(n - 1, -1, -1):\n        s = b[i]\n        for j in range(i + 1, n):\n            s -= A[i][j] * x[j]\n        x[i] = s / A[i][i]\n    return x\n\n\ndef det(A):\n    A = _lu_copy(A)\n    n = len(A)\n    sign = 1.0\n    for col in range(n):\n        p = col\n        for r in range(col + 1, n):\n            if abs(A[r][col]) > abs(A[p][col]):\n                p = r\n        if abs(A[p][col]) < 1e-14:\n            return 0.0\n        if p != col:\n            A[col], A[p] = A[p], A[col]\n            sign = -sign\n        for r in range(col + 1, n):\n            fac = A[r][col] / A[col][col]\n            for c in range(col, n):\n                A[r][c] -= fac * A[col][c]\n    d = sign\n    for i in range(n):\n        d *= A[i][i]\n    return d\n\n\ndef inv(A):\n    A = _lu_copy(A)\n    n = len(A)\n    # 增广 [A | I] 高斯-约当\n    for i in range(n):\n        for j in range(n):\n            if j == i:\n                A[i].append(1.0)\n            else:\n                A[i].append(0.0)\n    for col in range(n):\n        p = col\n        for r in range(col + 1, n):\n            if abs(A[r][col]) > abs(A[p][col]):\n                p = r\n        if abs(A[p][col]) < 1e-14:\n            raise ValueError('矩阵奇异, 不可逆')\n        A[col], A[p] = A[p], A[col]\n        piv = A[col][col]\n        for c in range(col, 2 * n):\n            A[col][c] /= piv\n        for r in range(n):\n            if r != col and A[r][col] != 0.0:\n                fac = A[r][col]\n                for c in range(col, 2 * n):\n                    A[r][c] -= fac * A[col][c]\n    out = []\n    for i in range(n):\n        out.append(A[i][n:])\n    return out\n\n\ndef lin_norm(x, ord=2):\n    x = [float(v) for v in _tolist(x)]\n    if ord == 1:\n        return sum(abs(v) for v in x)\n    if ord == float('inf'):\n        return max(abs(v) for v in x)\n    return math.sqrt(sum(v * v for v in x))\n\n\n# ---------- stats: 正态分布 (冻结实例) ----------\nclass _NormDist:\n    def __init__(self, loc=0.0, scale=1.0):\n        if scale <= 0:\n            raise ValueError('scale 必须为正')\n        self.loc = float(loc)\n        self.scale = float(scale)\n\n    def pdf(self, x):\n        z = (x - self.loc) / self.scale\n        return math.exp(-0.5 * z * z) / (self.scale * math.sqrt(2.0 * math.pi))\n\n    def cdf(self, x):\n        z = (x - self.loc) / (self.scale * math.sqrt(2.0))\n        return 0.5 * (1.0 + _erf(z))\n\n    def ppf(self, p):\n        # Acklam 逆正态近似 + 一步牛顿精化\n        if p <= 0.0 or p >= 1.0:\n            raise ValueError('p 必须在 (0, 1) 开区间')\n        a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00]\n        b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01]\n        c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00]\n        d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00]\n        plow = 0.02425\n        if p < plow:\n            q = math.sqrt(-2.0 * math.log(p))\n            x = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)\n        elif p <= 1.0 - plow:\n            q = p - 0.5\n            r = q * q\n            x = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)\n        else:\n            q = math.sqrt(-2.0 * math.log(1.0 - p))\n            x = -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)\n        # 牛顿一步: x' = x - (Φ(x)-p)/φ(x)\n        e = 0.5 * (1.0 + _erf(x / math.sqrt(2.0))) - p\n        g = math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)\n        if g != 0:\n            x = x - e / g\n        return self.loc + self.scale * x\n\n    def mean(self):\n        return self.loc\n\n    def std(self):\n        return self.scale\n\n    def var(self):\n        return self.scale * self.scale\n\n    def interval(self, conf):\n        # 置信区间 (双侧)\n        alpha = (1.0 - conf) / 2.0\n        return self.ppf(alpha), self.ppf(1.0 - alpha)\n\n\ndef make_norm(loc=0.0, scale=1.0):\n    return _NormDist(loc, scale)\n\n\n# 默认标准正态 (冻结实例, norm.cdf(1.96) 直接可用)\nnorm = _NormDist(0.0, 1.0)\n\n\n# ---------- 公开别名 (VPI 子模块导出契约) ----------\nerf = _erf\ngamma = _gamma\ngammaln = _gammaln\n";
 /*__PY_VPI_START__*/function __pyPkgFactory(name, src, groups){
   return function(iv){
     const mod = iv.execModuleSource(name, src);
@@ -3557,6 +3561,17 @@ globalThis.__pyVPI = {
   'pandas':  { version: '2.2.0', summary: 'DataFrame/Series 表格数据分析 (纯 Python 自研)', deps: [], factory: __pyPkgFactory('pandas', globalThis.__pyPkgSrc.pandas, {}) },
   'sklearn': { version: '1.4.0', summary: '经典机器学习: 线性/逻辑回归/KMeans/CART/KNN/标准化/数据集切分/指标 (纯 Python 自研)', deps: ['numpy'], factory: __pyPkgFactory('sklearn', globalThis.__pyPkgSrc.sklearn, { linear_model: ['LinearRegression','LogisticRegression'], cluster: ['KMeans'], preprocessing: ['StandardScaler','MinMaxScaler'], model_selection: ['train_test_split'], metrics: ['accuracy_score','mean_squared_error','mean_absolute_error','r2_score','confusion_matrix','precision_score','recall_score','f1_score'], neighbors: ['KNeighborsClassifier'], tree: ['DecisionTreeClassifier'], pipeline: ['Pipeline'] }) },
   'matplotlib': { version: '3.8.0', summary: '2D 绘图: savefig 真实 SVG 矢量图 + show ASCII 终端图 (纯 Python 自研)', deps: [], factory: __pyPkgFactory('matplotlib', globalThis.__pyPkgSrc.matplotlib, { pyplot: ['plot','scatter','bar','hist','title','xlabel','ylabel','legend','grid','figure','close','show','savefig','axhline','axvline'] }) },
+  'scipy': { version: '1.11.0', summary: '数值科学计算: 自适应积分 quad/黄金分割优化·括号扩张/brentq 求根/线性代数 solve·det·inv·norm/正态分布 norm/erf·gamma (纯 Python 自研)', deps: [], factory: function(iv){
+      const mod = iv.execModuleSource('scipy', globalThis.__pyPkgSrc.scipy);
+      const mk = (sub, names) => { const sm = new PyModule('scipy.' + sub); for(const k of names) if(mod.ns.has(k)) sm.ns.set(k, mod.ns.get(k)); mod.ns.set(sub, sm); return sm; };
+      const lm = mk('linalg', ['solve', 'det', 'inv', 'lin_norm']);
+      if(lm.ns.has('lin_norm')){ lm.ns.set('norm', lm.ns.get('lin_norm')); }   // scipy.linalg.norm (向量/矩阵范数)
+      mk('integrate', ['quad']);
+      mk('optimize', ['minimize_scalar', 'golden', 'brentq', '_expand_bracket']);
+      mk('special', ['erf', 'gamma', 'gammaln']);
+      mk('stats', ['norm', 'make_norm', '_NormDist']);   // scipy.stats.norm (分布, 与 linalg.norm 同名异义 — 真实 scipy 亦如此)
+      return mod;
+  } },
   'requests': { version: '2.31.0', summary: 'HTTP 客户端: Node 侧同步真实网络(execFileSync curl), 重定向/Session/异常层级 (纯 Python 自研)', deps: [], factory: function(iv){ const mod = __pyPkgFactory('requests', globalThis.__pyPkgSrc.requests, {})(iv); const U = globalThis.__pyUserExcParents || (globalThis.__pyUserExcParents = {}); for(const en of ['RequestException','ConnectionError','Timeout','HTTPError','TooManyRedirects']) U[en] = 'Exception'; return mod; } },
 };
 globalThis.__pyInstalled = new Set();
@@ -3764,6 +3779,177 @@ globalThis.__pyModules = {
     N('TypeVar', (a) => ({__typvar: true, name: a[0]}));
     for(const nm of ['Iterable','Iterator','List','Dict','Set','Optional','Union','Tuple','Callable','Any','Generic','Sequence','Mapping','Final','ClassVar','TypeAlias','Self','Protocol','Hashable','Sized','Container','Reversible','SupportsInt','SupportsFloat','NoDefault'])
       m.ns.set(nm, dummy(nm));
+    return m;
+  },
+  csv(iv){
+    const m = new PyModule('csv');
+    const str = (x) => (x === null || x === undefined ? '' : String(x));
+    const parse = (text, comma, quotechar) => {
+      const rows = [];
+      let row = [], field = '', inQ = false, i = 0, wasQ = false;
+      const pushField = () => { row.push(field); field = ''; wasQ = false; };
+      const pushRow = () => { if(field !== '' || inQ || wasQ) pushField(); rows.push(row); row = []; };
+      while(i < text.length){
+        const c = text[i];
+        if(inQ){
+          if(c === quotechar){
+            if(text[i + 1] === quotechar){ field += quotechar; i += 2; continue; }
+            inQ = false; wasQ = true; i++; continue;
+          }
+          field += c; i++; continue;
+        }
+        if(c === quotechar && field === ''){ inQ = true; i++; continue; }
+        if(c === comma){ pushField(); i++; continue; }
+        if(c === '\n'){ pushRow(); i++; continue; }
+        if(c === '\r'){ if(text[i + 1] === '\n'){ pushRow(); i += 2; } else { pushRow(); i++; } continue; }
+        field += c; i++;
+      }
+      if(field !== '' || inQ || wasQ || row.length) pushRow();
+      return rows;
+    };
+    const quoteField = (f, comma, quotechar) => {
+      f = str(f);
+      const needs = f.includes(comma) || f.includes(quotechar) || f.includes('\n') || f.includes('\r');
+      if(!needs) return f;
+      return quotechar + f.split(quotechar).join(quotechar + quotechar) + quotechar;
+    };
+    const sinkText = (v) => {
+      if(typeof v === 'string') return v;
+      if(v && v.__pyinst){
+        const buf = v.attrs.get('buf');
+        if(typeof buf === 'string') return buf;
+      }
+      return str(v);
+    };
+    const readerCls = new PyClass('reader');
+    readerCls.ns.set('__init__', new PyNative('__init__', (a) => {
+      a[0].attrs.set('_f', sinkText(a[1]));
+      a[0].attrs.set('_idx', 0);
+      a[0].attrs.set('_comma', ',');
+      a[0].attrs.set('_q', '"');
+      return null;
+    }));
+    readerCls.ns.set('__iter__', new PyNative('__iter__', (a) => a[0]));
+    const nextFn = new PyNative('__next__', (a) => {
+      const self = a[0];
+      const rows = parse(self.attrs.get('_f'), self.attrs.get('_comma'), self.attrs.get('_q'));
+      const idx = self.attrs.get('_idx');
+      if(idx >= rows.length) throw new PyErr('StopIteration', '');
+      self.attrs.set('_idx', idx + 1);
+      return rows[idx];
+    });
+    readerCls.ns.set('__next__', nextFn);
+    readerCls.ns.set('next', nextFn);
+    readerCls.ns.set('read', nextFn);
+    readerCls.ns.set('readline', nextFn);
+    const writerCls = new PyClass('writer');
+    writerCls.ns.set('__init__', new PyNative('__init__', (a) => {
+      a[0].attrs.set('_sink', a[1]);
+      a[0].attrs.set('_comma', ',');
+      a[0].attrs.set('_q', '"');
+      return null;
+    }));
+    writerCls.ns.set('writerow', new PyNative('writerow', (a) => {
+      const self = a[0];
+      const q = self.attrs.get('_q'), cm = self.attrs.get('_comma');
+      const row = a[1] && a[1].__pylist === undefined && Array.isArray(a[1]) ? a[1] : [];
+      const line = row.map((f) => quoteField(f, cm, q)).join(cm) + '\n';
+      const sink = self.attrs.get('_sink');
+      if(sink && sink.__pyinst){
+        const wf = getAttr(sink, 'write', iv);   // getAttr: PyNative 自动绑 self
+        if(wf) callValue(wf, [line], {}, 0);
+      } else if(sink && sink.__native){
+        callValue(sink, [line], {}, 0);
+      }
+      return line.length;
+    }));
+    writerCls.ns.set('writerows', new PyNative('writerows', (a) => {
+      const self = a[0];
+      const rows = Array.isArray(a[1]) ? a[1] : [];
+      for(const r of rows) callValue(getAttr(self, 'writerow', iv), [r], {}, 0);
+      return null;
+    }));
+    m.ns.set('reader', new PyNative('reader', (a, kw) => {
+      const inst = new PyInstance(readerCls);
+      readerCls.ns.get('__init__').fn([inst, a[0]], kw || {});
+      if(kw && kw.dialect !== undefined){
+        // 方言简化: 分隔符/引号可经 dialect dict 覆盖
+        const d = kw.dialect;
+        if(d && d.__pydict){
+          const dl = d.m || d;
+          const cm = dl.get ? dl.get('delimiter') : undefined;
+          if(cm !== undefined && cm !== null) inst.attrs.set('_comma', str(cm)[0] || ',');
+          const qc = dl.get ? dl.get('quotechar') : undefined;
+          if(qc !== undefined && qc !== null) inst.attrs.set('_q', str(qc)[0] || '"');
+        }
+      }
+      return inst;
+    }));
+    m.ns.set('writer', new PyNative('writer', (a, kw) => {
+      const inst = new PyInstance(writerCls);
+      writerCls.ns.get('__init__').fn([inst, a[0]], kw || {});
+      return inst;
+    }));
+    m.ns.set('excel', {delimiter: ',', quotechar: '"', doublequote: true, lineterminator: '\r\n', skipinitialspace: false});
+    m.ns.set('excel_tab', {delimiter: '\t', quotechar: '"', doublequote: true, lineterminator: '\r\n', skipinitialspace: false});
+    m.ns.set('QUOTE_MINIMAL', 0);
+    m.ns.set('QUOTE_ALL', 1);
+    m.ns.set('QUOTE_NONNUMERIC', 2);
+    m.ns.set('QUOTE_NONE', 3);
+    const errCls = new PyClass('Error', 'Exception');
+    m.ns.set('Error', errCls);
+    return m;
+  },
+  textwrap(iv){
+    const m = new PyModule('textwrap');
+    const wrapText = (text, width) => {
+      width = width || 70;
+      const out = [];
+      for(const para of String(text).split('\n')){
+        const words = para.split(' ').filter((w) => w !== '');
+        let line = '';
+        for(const w of words){
+          if(line === ''){ line = w; continue; }
+          if(line.length + 1 + w.length <= width){ line += ' ' + w; }
+          else { out.push(line); line = w; }
+        }
+        if(line !== '') out.push(line);
+        if(para === '') out.push('');
+      }
+      return out;
+    };
+    m.ns.set('wrap', new PyNative('wrap', (a) => wrapText(a[0], a.length > 1 ? pyToNum(a[1]) : 70)));
+    m.ns.set('fill', new PyNative('fill', (a) => wrapText(a[0], a.length > 1 ? pyToNum(a[1]) : 70).join('\n')));
+    m.ns.set('dedent', new PyNative('dedent', (a) => {
+      const lines = String(a[0]).split('\n');
+      let margin = null;
+      for(const l of lines){
+        if(l.trim() === '') continue;
+        const ws = l.match(/^[ \t]*/)[0];
+        if(margin === null || ws.length < margin.length) margin = ws;
+      }
+      if(!margin) return String(a[0]);
+      return lines.map((l) => l.startsWith(margin) ? l.slice(margin.length) : l.replace(/^[ \t]*/, '')).join('\n');
+    }));
+    m.ns.set('indent', new PyNative('indent', (a) => {
+      const prefix = a.length > 1 && a[1] !== null && a[1] !== undefined ? str2(a[1]) : '    ';
+      return String(a[0]).split('\n').map((l) => l.trim() === '' ? l : prefix + l).join('\n');
+    }));
+    const str2 = (x) => (x === null || x === undefined ? '' : String(x));
+    m.ns.set('shorten', new PyNative('shorten', (a) => {
+      const width = a.length > 1 ? pyToNum(a[1]) : 70;
+      const t = String(a[0]).replace(/\s+/g, ' ').trim();
+      if(t.length <= width) return t;
+      return t.slice(0, Math.max(0, width - 4)).replace(/\s+\S*$/, '') + '...';
+    }));
+    const twCls = new PyClass('TextWrapper');
+    twCls.ns.set('__init__', new PyNative('__init__', (a) => {
+      a[0].attrs.set('width', a.length > 1 ? pyToNum(a[1]) : 70);
+      return null;
+    }));
+    twCls.ns.set('wrap', new PyNative('wrap', (a) => wrapText(a[1], a[0].attrs.get('width'))));
+    twCls.ns.set('fill', new PyNative('fill', (a) => wrapText(a[1], a[0].attrs.get('width')).join('\n')));
+    m.ns.set('TextWrapper', twCls);
     return m;
   },
   math(iv){
