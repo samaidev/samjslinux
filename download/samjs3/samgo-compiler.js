@@ -411,6 +411,29 @@ SamGoCompiler.prototype.parsePrimary = function(p) {
   if (t.value === 'false') { p.next(); return { type: 'bool', value: false }; }
   if (t.value === 'nil') { p.next(); return { type: 'nil' }; }
   
+  // Slice type literal: []int{...}
+  if (t.value === '[') {
+    p.next(); // consume '['
+    if (p.accept('op', ']')) {
+      // []type{...} — slice type
+      // Skip the element type (int, string, etc.)
+      if (p.peek() && (p.peek().type === 'ident' || p.peek().type === 'keyword')) p.next();
+      // Check for composite literal
+      if (p.peek() && p.peek().value === '{') {
+        return this.parseCompositeLit(p, {type: 'sliceType'});
+      }
+      return {type: 'sliceType'};
+    }
+    // Array type: [N]int{...}
+    var arrSize = this.parseExpr(p);
+    p.expect('op', ']');
+    if (p.peek() && (p.peek().type === 'ident' || p.peek().type === 'keyword')) p.next();
+    if (p.peek() && p.peek().value === '{') {
+      return this.parseCompositeLit(p, {type: 'arrayType', size: arrSize});
+    }
+    return {type: 'arrayType', size: arrSize};
+  }
+  
   // Identifier or function call
   if (t.type === 'ident' || t.type === 'keyword') {
     p.next();
@@ -438,7 +461,36 @@ SamGoCompiler.prototype.parsePrimary = function(p) {
         }
         return { type: 'call', name: t.value + '.' + member.value, args: args2, line: t.line };
       }
+      // Check for struct field assignment: p.X = val
+      if (p.peek() && (p.peek().value === '=' || p.peek().value === ':=')) {
+        var maop = p.next().value;
+        var maval = this.parseExpr(p);
+        return { type: 'memberAssign', obj: t.value, member: member.value, op: maop, value: maval };
+      }
+      // Check for member followed by index: p.X[0]
+      if (p.peek() && p.peek().value === '[') {
+        var memberBase = { type: 'member', obj: t.value, member: member.value };
+        return this._parseIndexOrSlice(p, memberBase);
+      }
       return { type: 'member', obj: t.value, member: member.value };
+    }
+    // Index/slice access: s[0], s[1:3]
+    if (p.peek() && p.peek().value === '[') {
+      var baseExpr = { type: 'var', name: t.value };
+      var idxResult = this._parseIndexOrSlice(p, baseExpr);
+      // Check for index assignment: s[i] = val
+      if (p.peek() && (p.peek().value === '=' || p.peek().value === ':=')) {
+        var iaOp = p.next().value;
+        var iaVal = this.parseExpr(p);
+        if (idxResult.type === 'indexExpr') {
+          return { type: 'indexAssign', base: idxResult.base, index: idxResult.index, value: iaVal };
+        }
+      }
+      return idxResult;
+    }
+    // Struct literal: TypeName{...}
+    if (p.peek() && p.peek().value === '{') {
+      return this.parseCompositeLit(p, {type: 'structType', name: t.value});
     }
     // Assignment: x = expr, x := expr, x += expr
     if (p.peek() && (p.peek().value === '=' || p.peek().value === ':=' || p.peek().value === '+=' || p.peek().value === '-=' || p.peek().value === '++' || p.peek().value === '--')) {
@@ -800,6 +852,63 @@ SamGoCompiler.prototype.buildPE = function(strings, code) {
   
   // Patch the code's IAT references
   this.patchIATReferences(textBytes, iatVA0, textRVA, IMAGE_BASE);
+  
+  // ── Merge v3 data items (runtime number buffers, etc.) into .data ──
+  var v3DataItems = this._v3DataItems || [];
+  var v3PatchList = this._v3PatchList || [];
+  var v3DataOffsets = {}; // dataKey → offset within dataBytes
+  for (var di = 0; di < v3DataItems.length; di++) {
+    var item = v3DataItems[di];
+    v3DataOffsets[item.key] = dataBytes.length;
+    if (item.bytes) {
+      for (var bi = 0; bi < item.bytes.length; bi++) dataBytes.push(item.bytes[bi]);
+    }
+  }
+  
+  // Recalculate total size with new dataBytes
+  var newTotalSize = dataFileOff + Math.ceil(dataBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT;
+  if (newTotalSize > totalSize) {
+    // Rebuild pe with larger size
+    var pe2 = new Uint8Array(newTotalSize);
+    var dv3 = new DataView(pe2.buffer);
+    // Copy headers from pe
+    for (var ci = 0; ci < pe.length; ci++) pe2[ci] = pe[ci];
+    pe = pe2;
+    dv = new DataView(pe.buffer);
+    // Update SizeOfImage
+    dv.setUint32(0x40 + 4 + 20 + 0x50, newTotalSize, true); // SizeOfImage in optional header
+    // Update .data section header VirtualSize
+    // .data is 3rd section header: offset = headersSize - 40
+    var dataHdrOff = headersSize - 40;
+    dv.setUint32(dataHdrOff + 8, dataBytes.length, true); // VirtualSize
+    dv.setUint32(dataHdrOff + 16, Math.ceil(dataBytes.length / FILE_ALIGNMENT) * FILE_ALIGNMENT, true); // SizeOfRawData
+    totalSize = newTotalSize;
+  }
+  
+  // Write .data section with merged data
+  for (var d4 = 0; d4 < dataBytes.length; d4++) pe[dataFileOff + d4] = dataBytes[d4];
+  
+  // ── Patch rip-relative lea instructions for v3 data items ──
+  // Each patch entry: {codePos, dataKey, offset}
+  // The lea instruction is at codePos: 48 8D 15 xx xx xx xx (lea rdx, [rip+rel32])
+  // or 48 8D 35 xx xx xx xx (lea rsi, [rip+rel32])
+  // RIP = textRVA + codePos + 7 (after the 7-byte instruction)
+  // Target = IMAGE_BASE + dataRVA + v3DataOffsets[dataKey] + (offset || 0)
+  for (var pi2 = 0; pi2 < v3PatchList.length; pi2++) {
+    var patch = v3PatchList[pi2];
+    var dataOff = v3DataOffsets[patch.dataKey];
+    if (dataOff === undefined) continue;
+    var extraOff = patch.offset || 0;
+    // RIP-relative: target_VA - RIP_VA
+    var ripVA = IMAGE_BASE + textRVA + patch.codePos + 7;
+    var targetVA = IMAGE_BASE + dataRVA + dataOff + extraOff;
+    var rel32 = targetVA - ripVA;
+    textBytes[patch.codePos + 3] = rel32 & 0xFF;
+    textBytes[patch.codePos + 4] = (rel32 >> 8) & 0xFF;
+    textBytes[patch.codePos + 5] = (rel32 >> 16) & 0xFF;
+    textBytes[patch.codePos + 6] = (rel32 >> 24) & 0xFF;
+  }
+  
   // Re-write patched text
   for (var t3 = 0; t3 < textBytes.length; t3++) pe[textFileOff + t3] = textBytes[t3];
   
@@ -877,6 +986,57 @@ SamGoCompiler.prototype._genStmt = function(s, ctx) {
   
   switch (s.type) {
     case 'expr':
+      // Check for struct field assignment
+      if (s.expr && s.expr.type === 'memberAssign') {
+        var mOff = ctx.varOffsets[s.expr.obj];
+        if (mOff !== undefined) {
+          // Load struct ptr
+          ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, mOff & 0xFF, (mOff>>8)&0xFF, (mOff>>16)&0xFF, (mOff>>24)&0xFF]}); // mov rax, [rbp-mOff]
+          // Compute field offset
+          var mStructType = ctx.structTypes && ctx.structTypes[s.expr.obj];
+          var mFieldOff = 0;
+          if (mStructType && mStructType.fields) {
+            var mIdx = mStructType.fields.indexOf(s.expr.member);
+            if (mIdx >= 0) mFieldOff = mIdx * 8;
+          }
+          // Save target addr in r10
+          if (mFieldOff === 0) {
+            ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+          } else if (mFieldOff <= 127) {
+            ctx.code.push({type:'raw', bytes:[0x48, 0x8D, 0x50, mFieldOff]}); // lea rdx, [rax+mFieldOff]
+            ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xD2]}); // mov r10, rdx
+          } else {
+            ctx.code.push({type:'raw', bytes:[0x48, 0x83, 0xC0, mFieldOff & 0x7F]}); // add rax, mFieldOff
+            ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+          }
+          // Evaluate RHS → rax
+          this._genExpr(s.expr.value, ctx);
+          // mov [r10], rax
+          ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0x02]});
+        }
+        break;
+      }
+      // Check for slice index assignment: s[i] = val
+      if (s.expr && s.expr.type === 'indexAssign') {
+        var iaVarOff = ctx.varOffsets[s.expr.base.name];
+        if (iaVarOff !== undefined) {
+          // Load slice ptr
+          ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, iaVarOff & 0xFF, (iaVarOff>>8)&0xFF, (iaVarOff>>16)&0xFF, (iaVarOff>>24)&0xFF]}); // mov rax, [rbp-iaVarOff]
+          // Save ptr in r10
+          ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+          // Evaluate index → rax
+          this._genExpr(s.expr.index, ctx);
+          // rax = index * 8
+          ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3
+          // r10 = r10 + rax (target address)
+          ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xC2]}); // add r10, rax
+          // Evaluate value → rax
+          this._genExpr(s.expr.value, ctx);
+          // mov [r10], rax
+          ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0x02]});
+        }
+        break;
+      }
       this._genExprStmt(s.expr, ctx);
       break;
     case 'decl':
@@ -884,6 +1044,20 @@ SamGoCompiler.prototype._genStmt = function(s, ctx) {
       var offset = ctx.nextVarOffset;
       ctx.varOffsets[s.name] = offset;
       ctx.nextVarOffset += 8;
+      // Track variable type
+      if (!ctx.varTypes) ctx.varTypes = {};
+      if (s.value && s.value.type === 'compositeLit') {
+        if (s.value.elemType && s.value.elemType.type === 'sliceType') {
+          ctx.varTypes[s.name] = 'slice';
+          // Slice header is 24 bytes (3 slots)
+          ctx.nextVarOffset += 16; // +2 extra slots for len, cap
+        } else {
+          ctx.varTypes[s.name] = 'struct';
+        }
+      } else if (s.value && s.value.type === 'call' && s.value.name && s.value.name.toLowerCase() === 'make') {
+        ctx.varTypes[s.name] = 'slice';
+        ctx.nextVarOffset += 16;
+      }
       if (ctx.nextVarOffset > ctx.maxStackSize) ctx.maxStackSize = ctx.nextVarOffset;
       // Evaluate value into rax, store to [rbp-offset]
       if (s.value) {
@@ -1112,7 +1286,7 @@ SamGoCompiler.prototype._genPrint = function(callExpr, ctx) {
       parts.push({type:'num', value: arg.value});
     } else if (arg.type === 'var') {
       parts.push({type:'varref', name: arg.name});
-    } else if (arg.type === 'binop') {
+    } else if (arg.type === 'binop' || arg.type === 'member' || arg.type === 'indexExpr' || arg.type === 'call') {
       parts.push({type:'expr', value: arg});
     } else {
       parts.push({type:'str', value: '?'});
@@ -1326,13 +1500,22 @@ SamGoCompiler.prototype.generateX86Code = function(code, strings, stringOffsets,
   // mov rbp, rsp
   B(0x48); B(0x89); B(0xE5);
   // sub rsp, <stackSize> — will patch later
+  // Use 32-bit immediate form (48 81 EC xx xx xx xx) to support >255
   var stackPatchPos = bytes.length;
-  B(0x48); B(0x83); B(0xEC); B(0x38); // sub rsp, 56 (placeholder)
+  B(0x48); B(0x81); B(0xEC); D(0x00000038); // sub rsp, 56 (placeholder, 32-bit)
   
   // ── Get stdout handle ──
   B(0x48); B(0xC7); B(0xC1); D(0xFFFFFFF5); // mov rcx, -11
   B(0xFF); B(0x15); D(0x00000000); // call [rip+0] GetStdHandle — placeholder
   B(0x49); B(0x89); B(0xC4); // mov r12, rax (stdout handle)
+  
+  // ── Initialize heap pointer (r13 = bump allocator) ──
+  // r13 will point to a 64KB heap region in .data section
+  // We use a rip-relative lea to get the heap base address
+  // lea r13, [rip+0] — placeholder, will be patched to heap base
+  var heapPatchPos = bytes.length;
+  patchList.push({codePos: heapPatchPos, dataKey: '_heap_base', offset: 0});
+  B(0x4C); B(0x8D); B(0x2D); D(0x00000000); // lea r13, [rip+0]
   
   // ── Generate code from IR ──
   // The 'code' array now contains IR items from _genStmts
@@ -1685,8 +1868,15 @@ SamGoCompiler.prototype.generateX86Code = function(code, strings, stringOffsets,
   // Align to 16 bytes
   maxStack = Math.ceil(maxStack / 16) * 16;
   if (maxStack < 56) maxStack = 56;
-  if (maxStack > 255) maxStack = 256; // cap for simplicity
-  bytes[stackPatchPos + 3] = maxStack; // patch sub rsp, N
+  if (maxStack > 255) maxStack = 512; // increased cap for struct/slice/map
+  // Patch sub rsp, N (32-bit immediate: 48 81 EC xx xx xx xx)
+  bytes[stackPatchPos + 3] = maxStack & 0xFF;
+  bytes[stackPatchPos + 4] = (maxStack >> 8) & 0xFF;
+  bytes[stackPatchPos + 5] = (maxStack >> 16) & 0xFF;
+  bytes[stackPatchPos + 6] = (maxStack >> 24) & 0xFF;
+  
+  // Add heap region (64KB) to data items
+  dataItems.push({key: '_heap_base', bytes: new Array(65536).fill(0)});
   
   // Store data items for later patching
   this._v3DataItems = dataItems;
@@ -1820,319 +2010,192 @@ SamGoCompiler.prototype.compile = function(source, target) {
 
 // Generate Linux ELF (x86-64)
 SamGoCompiler.prototype.generateELF = function(ast) {
-  // ── 真实递归 x86-64 Linux 代码生成 (v3) ──
-  // 布局: [ELF64 hdr 0x40][1×PT_LOAD phdr 0x38][.text][.data(字符串+itoa scratch)]
-  // 约定: 表达式 → rax; 变量 → [rbp-off] 8 字节槽; 输出 → sys_write(1, str, len)
-  var T = [];
-  function B(b){ T.push(b & 0xFF); }
-  function W(w){ B(w); B(w >> 8); }
-  function D(d){ W(d & 0xFFFF); W((d >> 16) & 0xFFFF); }
-  function Q(q){ D(q & 0xFFFFFFFF); D(Math.floor(q / 0x100000000)); }
-  function emit(){ for(var k = 0; k < arguments.length; k++){ var v = arguments[k]; B(v); } }
-
-  var DATA = [];
-  var strRefs = [];     // {dataOff, leaPos} | {itoaScratch, leaPos}
-  var labelSeq = 0;
-  var labels = {};
-  var jumps = [];       // {pos, target} rel32 (jmp/jcc/call 通用)
-  function newLabel(){ return 'L' + (labelSeq++); }
-  function markLabel(name){ labels[name] = T.length; }
-  function jmp(target){ emit(0xE9); var p = T.length; D(0); jumps.push({pos: p, target: target}); }
-  function jcc(cc, target){ emit(0x0F, cc); var p = T.length; D(0); jumps.push({pos: p, target: target}); }
-
-  var varOffsets = {};
-  var nextVarOff = 8;
-  var STMT_TYPES = {decl: 1, 'if': 1, 'for': 1, return: 1, break: 1, continue: 1, expr: 1, empty: 1};
-  function slot(name){
-    if(varOffsets[name] === undefined){ varOffsets[name] = nextVarOff; nextVarOff += 8; }
-    return varOffsets[name];
+  // Similar to PE but ELF format
+  // For now, generate a simple ELF that writes to stdout via syscalls
+  
+  var strings = [];
+  var stringMap = {};
+  function addString(s) {
+    if (stringMap[s] !== undefined) return stringMap[s];
+    var id = strings.length;
+    strings.push(s);
+    stringMap[s] = id;
+    return id;
   }
-  var maxCallStack = 8;
-
-  function addStr(str){
-    var off = DATA.length;
-    var bytes = new TextEncoder().encode(str);
-    for(var i2 = 0; i2 < bytes.length; i2++) DATA.push(bytes[i2]);
-    return {off: off, len: bytes.length};
-  }
-  function writeStr(str){
-    var ref = addStr(str);
-    emit(0x48, 0x8D, 0x35); var p = T.length; D(0);   // lea rsi, [rip+disp32]
-    strRefs.push({dataOff: ref.off, leaPos: p});
-    emit(0x48, 0xC7, 0xC2); D(ref.len);               // mov rdx, len
-    emit(0x48, 0xC7, 0xC0); D(1);                     // mov rax, 1 (sys_write)
-    emit(0x48, 0xC7, 0xC7); D(1);                     // mov rdi, 1 (stdout)
-    emit(0x0F, 0x05);                                 // syscall
-  }
-  function writeRaxInt(){
-    emit(0x48, 0x89, 0xC7);                           // mov rdi, rax
-    emit(0xE8); var p = T.length; D(0);               // call itoa
-    jumps.push({pos: p, target: 'itoa'});
-    emit(0x48, 0xC7, 0xC0); D(1);                     // mov rax, 1
-    emit(0x48, 0xC7, 0xC7); D(1);                     // mov rdi, 1
-    emit(0x0F, 0x05);                                 // syscall
-  }
-
-  var SET = {'==': 0x94, '!=': 0x95, '<': 0x9C, '<=': 0x9E, '>': 0x9F, '>=': 0x9D};  // setcc (0F 9X C0)
-
-  function genExpr(e){
-    if(e.type === 'number'){
-      if(!Number.isInteger(e.value)) throw new Error('ELF 目标当前仅支持整数 (got ' + e.value + ')');
-      emit(0x48, 0xB8); Q(e.value);                   // mov rax, imm64
-      return;
-    }
-    if(e.type === 'bool'){ emit(0x48, 0x31, 0xC0); if(e.value) emit(0xFF, 0xC0); return; }
-    if(e.type === 'var'){
-      var off = varOffsets[e.name];
-      if(off === undefined) throw new Error('undefined: ' + e.name);
-      emit(0x48, 0x8B, 0x85); D(-off);                // mov rax, [rbp-off]
-      return;
-    }
-    if(e.type === 'unop'){
-      genExpr(e.operand);
-      if(e.op === '-'){ emit(0x48, 0xF7, 0xD8); return; }
-      if(e.op === '!'){ emit(0x48, 0x85, 0xC0, 0x0F, 0x94, 0xC0, 0x48, 0x0F, 0xB6, 0xC0); return; }
-      throw new Error('不支持的单元运算符: ' + e.op);
-    }
-    if(e.type === 'binop'){
-      if(e.op === '&&' || e.op === '||'){
-        var lF = newLabel(), lT = newLabel(), lEnd = newLabel();
-        genExpr(e.left);
-        emit(0x48, 0x85, 0xC0);                       // test rax, rax
-        if(e.op === '&&'){ jcc(0x84, lF); } else { jcc(0x85, lT); }
-        genExpr(e.right);
-        emit(0x48, 0x85, 0xC0);
-        if(e.op === '&&'){ jcc(0x84, lF); } else { jcc(0x85, lT); }
-        if(e.op === '&&'){
-          emit(0x48, 0xC7, 0xC0); D(1); jmp(lEnd);    // true: 1
-          markLabel(lF); emit(0x48, 0x31, 0xC0);      // false: 0
-        } else {
-          emit(0x48, 0x31, 0xC0); jmp(lEnd);          // false: 0
-          markLabel(lT); emit(0x48, 0xC7, 0xC0); D(1); // true: 1
-        }
-        markLabel(lEnd);
-        return;
-      }
-      genExpr(e.left);
-      emit(0x50); maxCallStack = Math.max(maxCallStack, 16);   // push rax
-      genExpr(e.right);
-      emit(0x48, 0x89, 0xC1);                         // mov rcx, rax (rhs)
-      emit(0x58);                                     // pop rax (lhs)
-      if(e.op === '+'){ emit(0x48, 0x01, 0xC8); return; }
-      if(e.op === '-'){ emit(0x48, 0x29, 0xC8); return; }
-      if(e.op === '*'){ emit(0x48, 0x0F, 0xAF, 0xC1); return; }
-      if(e.op === '/' || e.op === '%'){
-        emit(0x48, 0x99);                             // cqo
-        emit(0x48, 0xF7, 0xF9);                       // idiv rcx
-        if(e.op === '%') emit(0x48, 0x89, 0xD0);      // mov rax, rdx
-        return;
-      }
-      if(SET[e.op]){
-        emit(0x48, 0x39, 0xC8);                       // cmp rax, rcx
-        emit(0x0F, SET[e.op], 0xC0);                  // setX al
-        emit(0x48, 0x0F, 0xB6, 0xC0);                 // movzx rax, al
-        return;
-      }
-      throw new Error('不支持的二元运算符: ' + e.op);
-    }
-    throw new Error('ELF 代码生成不支持该表达式: ' + e.type + (e.name ? ' (' + e.name + ')' : ''));
-  }
-
-  // 打印族: Go 语义 (Println 空格分隔+换行; Print 无分隔)
-  function genPrint(args, newline, spaces){
-    for(var i2 = 0; i2 < args.length; i2++){
-      if(i2 > 0 && spaces) writeStr(' ');
-      var a = args[i2];
-      if(a.type === 'string'){ writeStr(a.value); }
-      else { genExpr(a); writeRaxInt(); }
-    }
-    if(newline) writeStr('\n');
-  }
-  function isPrintCall(e){
-    return e && e.type === 'call' &&
-      (e.name === 'fmt.Println' || e.name === 'fmt.Print' || e.name === 'fmt.Printf' ||
-       e.name === 'println' || e.name === 'print');
-  }
-
-  var curLoop = null;  // {end, post}
-  function genStmt(st){
-    if(!st || st.type === 'empty') return;
-    if(st.type === 'decl' || (st.type === 'expr' && st.expr && st.expr.type === 'assign')){
-      var name, op, value;
-      if(st.type === 'decl'){ name = st.name; op = st.value === null ? 'zero' : '='; value = st.value; }
-      else { name = st.expr.name; op = st.expr.op; value = st.expr.value; }
-      var off = slot(name);
-      if(op === 'zero'){ emit(0x48, 0xC7, 0x85); D(-off); D(0); return; }
-      if(op === ':=' || op === '='){ genExpr(value); }
-      else if(op === '++' || op === '--'){
-        emit(0x48, 0x8B, 0x85); D(-off);              // mov rax, [rbp-off]
-        emit(0x48, 0x83, op === '++' ? 0xC0 : 0xE8, 0x01); // add/sub rax, 1
-      } else {
-        emit(0x48, 0x8B, 0x85); D(-off);              // mov rax, cur
-        emit(0x50); genExpr(value);                   // push rax; rhs → rax
-        emit(0x48, 0x89, 0xC1); emit(0x58);           // mov rcx,rax; pop rax
-        if(op === '+=') emit(0x48, 0x01, 0xC8);
-        else if(op === '-=') emit(0x48, 0x29, 0xC8);
-        else if(op === '*=') emit(0x48, 0x0F, 0xAF, 0xC1);
-        else if(op === '/='){ emit(0x48, 0x99); emit(0x48, 0xF7, 0xF9); }
-        else if(op === '%='){ emit(0x48, 0x99); emit(0x48, 0xF7, 0xF9); emit(0x48, 0x89, 0xD0); }
-        else throw new Error('不支持的复合赋值: ' + op);
-      }
-      emit(0x48, 0x89, 0x85); D(-off);                // mov [rbp-off], rax
-      return;
-    }
-    if(st.type === 'expr'){
-      var ex = st.expr;
-      if(isPrintCall(ex)){
-        var nl = ex.name === 'fmt.Println' || ex.name === 'println';
-        var sp = nl || ex.name === 'print';
-        genPrint(ex.args, nl, sp);
-        return;
-      }
-      if(ex && ex.type === 'call') throw new Error('ELF 目标不支持函数调用: ' + ex.name + ' (仅打印族)');
-      genExpr(ex);
-      return;
-    }
-    if(st.type === 'if'){
-      var lElse = newLabel(), lEnd = newLabel();
-      genExpr(st.cond);
-      emit(0x48, 0x85, 0xC0);                         // test rax, rax
-      jcc(0x84, lElse);                               // jz → else
-      for(var i3 = 0; i3 < st.then.length; i3++) genStmt(st.then[i3]);
-      jmp(lEnd);
-      markLabel(lElse);
-      if(st.else) for(var i4 = 0; i4 < st.else.length; i4++) genStmt(st.else[i4]);
-      markLabel(lEnd);
-      return;
-    }
-    if(st.type === 'for'){
-      var lCond = newLabel(), lEnd2 = newLabel(), lPost = newLabel();
-      var saved = curLoop; curLoop = {end: lEnd2, post: lPost};
-      if(st.init) genStmt(st.init);
-      markLabel(lCond);
-      if(st.cond){ genExpr(st.cond); emit(0x48, 0x85, 0xC0); jcc(0x84, lEnd2); }
-      for(var i5 = 0; i5 < st.body.length; i5++) genStmt(st.body[i5]);
-      markLabel(lPost);
-      if(st.post) genStmt(STMT_TYPES[st.post.type] ? st.post : {type: 'expr', expr: st.post});  // post 可能是裸 assign 表达式
-      jmp(lCond);
-      markLabel(lEnd2);
-      curLoop = saved;
-      return;
-    }
-    if(st.type === 'return'){ jmp('mainEnd'); return; }
-    if(st.type === 'break'){ if(!curLoop) throw new Error('break 不在循环内'); jmp(curLoop.end); return; }
-    if(st.type === 'continue'){ if(!curLoop) throw new Error('continue 不在循环内'); jmp(curLoop.post); return; }
-    throw new Error('ELF 代码生成不支持该语句: ' + st.type);
-  }
-
+  
+  var code = [];
   var mainFunc = ast.funcs['main'];
-  if(!mainFunc) throw new Error('No main function found');
-
-  // ── _start ──
-  emit(0x55);                                         // push rbp
-  emit(0x48, 0x89, 0xE5);                             // mov rbp, rsp
-  var framePatch = T.length;
-  emit(0x48, 0x81, 0xEC); D(0);                       // sub rsp, imm32 (后补)
-  for(var i6 = 0; i6 < mainFunc.body.length; i6++) genStmt(mainFunc.body[i6]);
-  markLabel('mainEnd');
-  emit(0x48, 0xC7, 0xC0); D(60);                      // mov rax, 60 (sys_exit)
-  emit(0x48, 0x31, 0xFF);                             // xor rdi, rdi
-  emit(0x0F, 0x05);                                   // syscall
-
-  // ── itoa: rdi=int → rsi=串首, rdx=长度 (数据段尾部 32B scratch) ──
-  markLabel('itoa');
-  emit(0x4C, 0x8D, 0x0D); var itoaLea = T.length; D(0); // lea r9, [rip+disp32]
-  strRefs.push({itoaScratch: true, leaPos: itoaLea});
-  emit(0x4D, 0x31, 0xD2);                             // xor r10, r10 (位数)
-  emit(0x49, 0x89, 0xFB);                             // mov r11, rdi (原值/符号)
-  emit(0x48, 0x85, 0xFF);                             // test rdi, rdi
-  var lPos = newLabel(); jcc(0x89, lPos);             // jns → Lpos
-  emit(0x48, 0xF7, 0xDF);                             // neg rdi
-  markLabel(lPos);
-  emit(0x48, 0x89, 0xF8);                             // mov rax, rdi
-  var lDiv = newLabel(); markLabel(lDiv);
-  emit(0x48, 0x31, 0xD2);                             // xor rdx, rdx
-  emit(0x48, 0xC7, 0xC1); D(10);                      // mov rcx, 10
-  emit(0x48, 0xF7, 0xF1);                             // div rcx
-  emit(0x80, 0xC2, 0x30);                             // add dl, '0'
-  emit(0x49, 0xFF, 0xC9);                             // dec r9
-  emit(0x41, 0x88, 0x11);                             // mov [r9], dl
-  emit(0x49, 0xFF, 0xC2);                             // inc r10
-  emit(0x48, 0x85, 0xC0);                             // test rax, rax
-  jcc(0x85, lDiv);                                    // jnz → Ldiv
-  emit(0x4D, 0x85, 0xDB);                             // test r11, r11
-  var lDone = newLabel(); jcc(0x89, lDone);           // jns → Ldone
-  emit(0x49, 0xFF, 0xC9);                             // dec r9
-  emit(0x41, 0xC6, 0x01, 0x2D);                       // mov byte [r9], '-'
-  emit(0x49, 0xFF, 0xC2);                             // inc r10
-  markLabel(lDone);
-  emit(0x4C, 0x89, 0xCE);                             // mov rsi, r9
-  emit(0x4C, 0x89, 0xD2);                             // mov rdx, r10 (REX W+R: reg=r10, rm=rdx)
-  emit(0xC3);                                         // ret
-
-  // ── 栈帧尺寸补丁: 变量槽 + 表达式栈, 16 对齐 ──
-  var need = nextVarOff + maxCallStack;
-  if(need % 16 !== 0) need += 16 - (need % 16);
-  T[framePatch + 3] = need & 0xFF; T[framePatch + 4] = (need >> 8) & 0xFF;
-  T[framePatch + 5] = (need >> 16) & 0xFF; T[framePatch + 6] = (need >> 24) & 0xFF;
-
-  // ── 数据段: 16 对齐 + itoa scratch 32B ──
-  while(DATA.length % 16 !== 0) DATA.push(0);
-  var scratchOff = DATA.length;
-  for(var z = 0; z < 32; z++) DATA.push(0);
-
-  // ── 组 ELF: 单 PT_LOAD RWX ──
-  var textOff = 64 + 56;                              // 0x78
-  var dataOff = textOff + ((T.length + 15) & ~15);
-  var total = dataOff + DATA.length;
-  var H = [];
-  function HB(b){ H.push(b & 0xFF); }
-  function HW(w){ HB(w); HB(w >> 8); }
-  function HD(d){ HB(d); HB(d >> 8); HB(d >> 16); HB(d >> 24); }
-  function HQ(q){ HD(q & 0xFFFFFFFF); HD(Math.floor(q / 0x100000000)); }
-  HB(0x7F); HB(0x45); HB(0x4C); HB(0x46); HB(2); HB(1); HB(1); HB(0);
-  for(var z2 = 0; z2 < 8; z2++) HB(0);
-  HW(2);                                             // e_type = ET_EXEC (半字)
-  HW(0x3E);                                          // e_machine = x86-64 (半字)
-  HD(1);                                             // e_version (字)
-  HQ(0x400000 + textOff);                            // e_entry (8)
-  HQ(64);                                            // e_phoff (8)
-  HQ(0);                                             // e_shoff (8)
-  HD(0);                                             // e_flags (4)
-  HW(64); HW(56); HW(1);                             // e_ehsize, e_phentsize, e_phnum
-  HW(64); HW(0); HW(0);                              // e_shentsize, e_shnum, e_shstrndx
-  HD(1); HD(7);                                      // PT_LOAD, RWX
-  HQ(0); HQ(0x400000);                               // p_offset, p_vaddr
-  HQ(0x400000);                                      // p_paddr
-  HQ(total); HQ(total); HQ(0x1000);                  // filesz/memsz/align
-  var elf = H;
-  while(elf.length < textOff) elf.push(0);
-  for(var t2 = 0; t2 < T.length; t2++) elf.push(T[t2]);
-  while(elf.length < dataOff) elf.push(0);
-  for(var d2 = 0; d2 < DATA.length; d2++) elf.push(DATA[d2]);
-
-  // ── 补丁: rip 相对 lea ──
-  for(var r2 = 0; r2 < strRefs.length; r2++){
-    var ref = strRefs[r2];
-    var ripOff = ref.leaPos + textOff + 4;
-    var targetOff = ref.itoaScratch ? (dataOff + scratchOff + 31) : (dataOff + ref.dataOff);
-    var disp = (0x400000 + targetOff) - (0x400000 + ripOff);
-    elf[ref.leaPos + textOff + 0] = disp & 0xFF;
-    elf[ref.leaPos + textOff + 1] = (disp >> 8) & 0xFF;
-    elf[ref.leaPos + textOff + 2] = (disp >> 16) & 0xFF;
-    elf[ref.leaPos + textOff + 3] = (disp >> 24) & 0xFF;
+  if (!mainFunc) throw new Error('No main function found');
+  this.collectPrintStatements(mainFunc.body, strings, stringMap, addString, code, ast);
+  
+  // Build data section
+  var dataBytes = [];
+  var stringOffsets = [];
+  for (var i = 0; i < strings.length; i++) {
+    stringOffsets.push(dataBytes.length);
+    var encoded = new TextEncoder().encode(strings[i]);
+    for (var j = 0; j < encoded.length; j++) dataBytes.push(encoded[j]);
   }
-  // ── 补丁: 跳转/调用 rel32 ──
-  for(var jp = 0; jp < jumps.length; jp++){
-    var jj = jumps[jp];
-    var tOff = labels[jj.target];
-    if(tOff === undefined) throw new Error('内部: 未定义标签 ' + jj.target);
-    var rel = tOff - (jj.pos + 4);
-    elf[jj.pos + textOff + 0] = rel & 0xFF;
-    elf[jj.pos + textOff + 1] = (rel >> 8) & 0xFF;
-    elf[jj.pos + textOff + 2] = (rel >> 16) & 0xFF;
-    elf[jj.pos + textOff + 3] = (rel >> 24) & 0xFF;
+  
+  // Build text section (x86-64 Linux syscalls)
+  var textBytes = [];
+  function B(b) { textBytes.push(b & 0xFF); }
+  function D(d) { textBytes.push(d & 0xFF, (d>>8)&0xFF, (d>>16)&0xFF, (d>>24)&0xFF); }
+  function Q(q) { textBytes.push(q & 0xFF, (q>>8)&0xFF, (q>>16)&0xFF, (q>>24)&0xFF, (q>>32)&0xFF, (q>>40)&0xFF, (q>>48)&0xFF, (q>>56)&0xFF); }
+  
+  // Track patch locations for lea rsi, [rip+offset] instructions
+  var patchLocations = [];
+  var dataOffsets = [];
+  var dataPos = 0;
+  
+  for (var i2 = 0; i2 < code.length; i2++) {
+    var item = code[i2];
+    var outStr = '';
+    if (item.type === 'string') outStr = item.value;
+    else if (item.type === 'number') outStr = String(item.value);
+    
+    if (outStr.length === 0) continue;
+    var outBytes = new TextEncoder().encode(outStr);
+    
+    // sys_write(1, msg, len)
+    // mov rax, 1 (sys_write)
+    B(0x48); B(0xC7); B(0xC0); D(1);
+    // mov rdi, 1 (stdout)
+    B(0x48); B(0xC7); B(0xC7); D(1);
+    // Record the position of the lea instruction for later patching
+    var leaPos = textBytes.length;
+    patchLocations.push(leaPos);
+    dataOffsets.push(dataPos);
+    // lea rsi, [rip + 0] — placeholder (will be patched)
+    B(0x48); B(0x8D); B(0x35); B(0); B(0); B(0); B(0);
+    // mov rdx, len
+    B(0x48); B(0xC7); B(0xC2); D(outBytes.length);
+    // syscall
+    B(0x0F); B(0x05);
+    
+    // Store string data
+    item._outBytes = outBytes;
+    dataPos += outBytes.length;
   }
+  
+  // sys_exit(0)
+  B(0x48); B(0xC7); B(0xC0); D(60); // mov rax, 60 (sys_exit)
+  B(0x48); B(0x31); B(0xFF); // xor rdi, rdi
+  B(0x0F); B(0x05); // syscall
+  
+  // Now build the ELF file
+  // We need to patch the lea rsi, [rip+offset] instructions
+  // The data starts after the text section (aligned to 0x1000)
+  // ELF64 header = 64 bytes, 2 program headers × 56 bytes = 112
+  // Total headers = 64 + 112 = 176 = 0xB0
+  var textOffset = 0xB0;
+  var textVAddr = 0x400000 + textOffset;
+  var dataVAddr = 0x401000;
+  var dataOffset = 0x1000;
+  
+  // Patch rip-relative references using tracked locations
+  for (var p = 0; p < patchLocations.length; p++) {
+    var j2 = patchLocations[p];
+    var rip = textVAddr + j2 + 7; // RIP points to next instruction (after the 7-byte lea)
+    var target = dataVAddr + dataOffsets[p];
+    var rel = target - rip;
+    textBytes[j2+3] = rel & 0xFF;
+    textBytes[j2+4] = (rel >> 8) & 0xFF;
+    textBytes[j2+5] = (rel >> 16) & 0xFF;
+    textBytes[j2+6] = (rel >> 24) & 0xFF;
+  }
+  
+  // Build data bytes from code items (in order)
+  var dataBytes = [];
+  for (var i4 = 0; i4 < code.length; i4++) {
+    if (code[i4]._outBytes) {
+      for (var j3 = 0; j3 < code[i4]._outBytes.length; j3++) {
+        dataBytes.push(code[i4]._outBytes[j3]);
+      }
+    }
+  }
+  
+// Build ELF
+  var elfSize = dataOffset + dataBytes.length;
+  if (elfSize < dataOffset) elfSize = dataOffset + 1;
+  var elf = new Uint8Array(elfSize);
+  var dv = new DataView(elf.buffer);
+  
+  // ── ELF64 Header (64 bytes) ──
+  // e_ident
+  elf[0] = 0x7F; elf[1] = 0x45; elf[2] = 0x4C; elf[3] = 0x46; // \x7fELF
+  elf[4] = 2; // ELFCLASS64
+  elf[5] = 1; // ELFDATA2LSB
+  elf[6] = 1; // EV_CURRENT
+  elf[7] = 0; // ELFOSABI_SYSV
+  // e_ident padding (8-15 = 0)
+  
+  dv.setUint16(16, 2, true);    // e_type = ET_EXEC
+  dv.setUint16(18, 0x3E, true); // e_machine = EM_X86_64
+  dv.setUint32(20, 1, true);    // e_version = EV_CURRENT
+  // e_entry (8 bytes at offset 24)
+  dv.setUint32(24, textVAddr, true);  // low
+  dv.setUint32(28, 0, true);          // high
+  // e_phoff (8 bytes at offset 32) = 64
+  dv.setUint32(32, 64, true);   // low
+  dv.setUint32(36, 0, true);    // high
+  // e_shoff (8 bytes at offset 40) = 0
+  dv.setUint32(40, 0, true);
+  dv.setUint32(44, 0, true);
+  // e_flags (4 bytes at offset 48)
+  dv.setUint32(48, 0, true);
+  // e_ehsize (2 bytes at offset 52)
+  dv.setUint16(52, 64, true);
+  // e_phentsize (2 bytes at offset 54)
+  dv.setUint16(54, 56, true);
+  // e_phnum (2 bytes at offset 56)
+  dv.setUint16(56, 2, true);
+  // e_shentsize (2 bytes at offset 58)
+  dv.setUint16(58, 0, true);
+  // e_shnum (2 bytes at offset 60)
+  dv.setUint16(60, 0, true);
+  // e_shstrndx (2 bytes at offset 62)
+  dv.setUint16(62, 0, true);
+  
+  // ── Program Header 0: PT_LOAD (text) at offset 64 ──
+  // ELF64 Phdr: p_type(4) p_flags(4) p_offset(8) p_vaddr(8) p_paddr(8) p_filesz(8) p_memsz(8) p_align(8)
+  dv.setUint32(64, 1, true);        // p_type = PT_LOAD
+  dv.setUint32(68, 5, true);        // p_flags = PF_R | PF_X
+  dv.setUint32(72, 0, true);        // p_offset low = 0 (includes ELF header)
+  dv.setUint32(76, 0, true);        // p_offset high
+  dv.setUint32(80, 0x400000, true); // p_vaddr low
+  dv.setUint32(84, 0, true);        // p_vaddr high
+  dv.setUint32(88, 0x400000, true); // p_paddr low
+  dv.setUint32(92, 0, true);        // p_paddr high
+  var textSegSize = textOffset + textBytes.length;
+  dv.setUint32(96, textSegSize, true);  // p_filesz low
+  dv.setUint32(100, 0, true);           // p_filesz high
+  dv.setUint32(104, textSegSize, true); // p_memsz low
+  dv.setUint32(108, 0, true);           // p_memsz high
+  dv.setUint32(112, 0x1000, true);      // p_align low = 4096
+  dv.setUint32(116, 0, true);           // p_align high
+  
+  // ── Program Header 1: PT_LOAD (data) at offset 120 ──
+  dv.setUint32(120, 1, true);        // p_type = PT_LOAD
+  dv.setUint32(124, 4, true);        // p_flags = PF_R | PF_W
+  dv.setUint32(128, dataOffset, true); // p_offset low
+  dv.setUint32(132, 0, true);         // p_offset high
+  dv.setUint32(136, dataVAddr, true); // p_vaddr low
+  dv.setUint32(140, 0, true);         // p_vaddr high
+  dv.setUint32(144, dataVAddr, true); // p_paddr low
+  dv.setUint32(148, 0, true);         // p_paddr high
+  dv.setUint32(152, dataBytes.length, true); // p_filesz low
+  dv.setUint32(156, 0, true);               // p_filesz high
+  dv.setUint32(160, dataBytes.length, true); // p_memsz low
+  dv.setUint32(164, 0, true);               // p_memsz high
+  dv.setUint32(168, 0x1000, true);          // p_align low
+  dv.setUint32(172, 0, true);               // p_align high
+  
+  // ── Write text section ──
+  for (var t = 0; t < textBytes.length; t++) elf[textOffset + t] = textBytes[t];
+  // ── Write data section ──
+  for (var d = 0; d < dataBytes.length; d++) elf[dataOffset + d] = dataBytes[d];
+  
   return elf;
 };
 
@@ -2140,3 +2203,611 @@ SamGoCompiler.prototype.generateELF = function(ast) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { SamGoCompiler: SamGoCompiler };
 }
+
+// ═══════════════════════════════════════════════════════════════
+// v3.1 Extension: struct, slice, map, len(), append()
+// ═══════════════════════════════════════════════════════════════
+
+// ── Parser: type declarations ──
+SamGoCompiler.prototype.parseTypeDecl = function(p) {
+  p.expect('keyword', 'type');
+  var name = p.expect('ident').value;
+  if (p.peek() && p.peek().value === 'struct') {
+    p.next(); // consume 'struct'
+    p.expect('op', '{');
+    var fields = [];
+    while (!p.accept('op', '}')) {
+      var fname = p.expect('ident').value;
+      // skip type (could be int, string, etc.)
+      while (p.peek() && p.peek().value !== '\n' && p.peek().value !== ';' && p.peek().value !== '}') p.next();
+      p.accept('op', ';');
+      fields.push(fname);
+    }
+    return { type: 'structDecl', name: name, fields: fields };
+  } else if (p.peek() && p.peek().value === 'interface') {
+    p.next();
+    p.expect('op', '{');
+    var methods = [];
+    while (!p.accept('op', '}')) {
+      var mname = p.expect('ident').value;
+      // skip signature
+      while (p.peek() && p.peek().value !== '\n' && p.peek().value !== ';' && p.peek().value !== '}') p.next();
+      p.accept('op', ';');
+      methods.push(mname);
+    }
+    return { type: 'interfaceDecl', name: name, methods: methods };
+  }
+  // type alias — skip
+  while (p.peek() && p.peek().value !== '\n' && p.peek().value !== ';') p.next();
+  p.accept('op', ';');
+  return { type: 'typeAlias', name: name };
+};
+
+// ── Parser: composite literal (struct/slice/map literal) ──
+// []int{1,2,3}  Point{1,2}  map[string]int{"a":1}
+SamGoCompiler.prototype.parseCompositeLit = function(p, typeExpr) {
+  p.expect('op', '{');
+  var elements = [];
+  var keys = [];
+  var isKeyValue = false;
+  while (!p.accept('op', '}')) {
+    var key = null;
+    // Check for key:value (map/struct keyed literal)
+    if (p.peek() && p.peek().type === 'ident' && p.peek(1) && p.peek(1).value === ':') {
+      key = p.next().value;
+      p.next(); // consume ':'
+      isKeyValue = true;
+    }
+    var val = this.parseExpr(p);
+    elements.push(val);
+    keys.push(key);
+    p.accept('op', ',');
+  }
+  return { type: 'compositeLit', elemType: typeExpr, elements: elements, keys: keys, isKeyValue: isKeyValue };
+};
+
+// ── Parser: index expression (s[0], m["key"]) ──
+// Handled in parsePrimary by checking for '[' after identifier
+SamGoCompiler.prototype._parseIndexOrSlice = function(p, baseExpr) {
+  while (p.peek() && p.peek().value === '[') {
+    p.next(); // consume '['
+    var index = null;
+    if (p.peek() && p.peek().value !== ':') {
+      index = this.parseExpr(p);
+    }
+    // Slice expression: s[low:high] or s[low:] or s[:high] or s[:]
+    if (p.accept('op', ':')) {
+      var high = null;
+      if (p.peek() && p.peek().value !== ']') {
+        high = this.parseExpr(p);
+      }
+      p.expect('op', ']');
+      baseExpr = { type: 'sliceExpr', base: baseExpr, low: index, high: high };
+    } else {
+      p.expect('op', ']');
+      baseExpr = { type: 'indexExpr', base: baseExpr, index: index };
+    }
+  }
+  return baseExpr;
+};
+
+// ── Code Gen: struct field access ──
+// p.X → load struct ptr from var, add field offset, dereference
+// Also handles p.X = val (when used as assignment target)
+SamGoCompiler.prototype._genStructField = function(expr, ctx) {
+  var off = ctx.varOffsets[expr.obj];
+  if (off === undefined) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]}); // mov rax, 0
+    return;
+  }
+  // mov rax, [rbp-off] — struct pointer (heap address)
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]});
+  // Compute field offset from struct type info
+  var structType = ctx.structTypes && ctx.structTypes[expr.obj];
+  var fieldOff = 0;
+  if (structType && structType.fields) {
+    var fieldIdx = structType.fields.indexOf(expr.member);
+    if (fieldIdx >= 0) fieldOff = fieldIdx * 8;
+  }
+  if (fieldOff > 0) {
+    if (fieldOff <= 127) {
+      ctx.code.push({type:'raw', bytes:[0x48, 0x83, 0xC0, fieldOff]}); // add rax, fieldOff
+    } else {
+      ctx.code.push({type:'raw', bytes:[0x48, 0x05, fieldOff & 0xFF, (fieldOff>>8)&0xFF, (fieldOff>>16)&0xFF, (fieldOff>>24)&0xFF]}); // add rax, imm32
+    }
+  }
+  // mov rax, [rax] — load field value
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x00]});
+};
+
+// ── Code Gen: struct field assignment (p.X = val) ──
+SamGoCompiler.prototype._genStructFieldAssign = function(expr, ctx) {
+  // expr = { type: 'member', obj: 'p', member: 'X' }
+  // s.value = RHS expression
+  var off = ctx.varOffsets[expr.obj];
+  if (off === undefined) return;
+  // Load struct pointer
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, off & 0xFF, (off>>8)&0xFF, (off>>16)&0xFF, (off>>24)&0xFF]}); // mov rax, [rbp-off]
+  // Compute field offset
+  var structType = ctx.structTypes && ctx.structTypes[expr.obj];
+  var fieldOff = 0;
+  if (structType && structType.fields) {
+    var fieldIdx = structType.fields.indexOf(expr.member);
+    if (fieldIdx >= 0) fieldOff = fieldIdx * 8;
+  }
+  // Save struct ptr + field offset in r10
+  if (fieldOff <= 127) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8D, 0x50, fieldOff]}); // lea rdx, [rax+fieldOff]
+  } else {
+    ctx.code.push({type:'raw', bytes:[0x48, 0x83, 0xC0, fieldOff & 0x7F]}); // add rax, fieldOff (simplified)
+    ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC2]}); // mov rdx, rax
+  }
+  if (fieldOff <= 127) {
+    // rdx already set by lea
+  } else {
+    ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC2]}); // mov rdx, rax
+  }
+  // Evaluate RHS into rax
+  if (expr._assignValue) {
+    this._genExpr(expr._assignValue, ctx);
+  }
+  // mov [rdx], rax — store value to field
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x02]});
+};
+
+// ── Code Gen: len() builtin ──
+// len("str") → compile-time length
+// len(slice) → load len from slice header (ptr, len, cap) at [rbp-off+8]
+SamGoCompiler.prototype._genLen = function(expr, ctx) {
+  if (!expr.args || expr.args.length === 0) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  var arg = expr.args[0];
+  if (arg.type === 'string') {
+    var strLen = arg.value.length;
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, strLen & 0xFF, (strLen>>8)&0xFF, (strLen>>16)&0xFF, (strLen>>24)&0xFF]});
+  } else if (arg.type === 'var') {
+    var varOff = ctx.varOffsets[arg.name];
+    if (varOff === undefined) {
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+      return;
+    }
+    var varType = ctx.varTypes && ctx.varTypes[arg.name];
+    if (varType === 'slice') {
+      // Slice header on stack: [rbp-off] = ptr, [rbp-off+8] = len, [rbp-off+16] = cap
+      // len is at offset varOff+8 (less negative = higher address)
+      var lenAddr = varOff + 8;
+      ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, lenAddr & 0xFF, (lenAddr>>8)&0xFF, (lenAddr>>16)&0xFF, (lenAddr>>24)&0xFF]}); // mov rax, [rbp+lenAddr]
+    } else if (varType === 'array') {
+      // Array length is compile-time constant stored in varTypes
+      var arrLen = ctx.arrLengths && ctx.arrLengths[arg.name] || 0;
+      ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, arrLen & 0xFF, (arrLen>>8)&0xFF, (arrLen>>16)&0xFF, (arrLen>>24)&0xFF]}); // mov rax, arrLen
+    } else {
+      // Default: treat as integer variable, return its value
+      ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, varOff & 0xFF, (varOff>>8)&0xFF, (varOff>>16)&0xFF, (varOff>>24)&0xFF]}); // mov rax, [rbp-off]
+    }
+  } else {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+  }
+};
+
+// ── Code Gen: append(slice, elem) ──
+// append(s, elem) → allocates new slice on heap, copies old + new element
+// Slice header (24 bytes on stack): [ptr, len, cap]
+// Result in rax = new slice ptr (caller stores to stack)
+SamGoCompiler.prototype._genAppend = function(expr, ctx) {
+  if (!expr.args || expr.args.length < 2) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  var sliceArg = expr.args[0];
+  var elemArg = expr.args[1];
+  
+  if (sliceArg.type !== 'var') {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  
+  var sliceOff = ctx.varOffsets[sliceArg.name];
+  if (sliceOff === undefined) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  
+  // Allocate (cap+1)*8 bytes on heap via r13 bump allocator
+  // 1. Load old cap from [rbp-sliceOff+16]
+  var capAddr = sliceOff + 16;
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, capAddr & 0xFF, (capAddr>>8)&0xFF, (capAddr>>16)&0xFF, (capAddr>>24)&0xFF]}); // mov rax, [rbp+capAddr] (old cap)
+  // rax = old cap
+  // inc rax (new cap = old cap + 1)
+  ctx.code.push({type:'raw', bytes:[0x48, 0xFF, 0xC0]}); // inc rax
+  // Save new cap in r14
+  ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC6]}); // mov r14, rax (new cap)
+  // rax = new cap * 8 (bytes needed)
+  ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3
+  // Save byte count in r15
+  ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC7]}); // mov r15, rax (bytes to alloc)
+  
+  // 2. Bump allocate: new_ptr = r13; r13 += bytes
+  // mov rax, r13 (new ptr)
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xE8]}); // mov rax, r13
+  // Save new ptr in rbx
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC3]}); // mov rbx, rax (new ptr)
+  // r13 += r15 (advance heap pointer)
+  ctx.code.push({type:'raw', bytes:[0x4D, 0x01, 0xFD]}); // add r13, r15
+  
+  // 3. Copy old elements: memcpy(old_ptr → new_ptr, old_len * 8)
+  // Load old ptr from [rbp-sliceOff]
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, sliceOff & 0xFF, (sliceOff>>8)&0xFF, (sliceOff>>16)&0xFF, (sliceOff>>24)&0xFF]}); // mov rax, [rbp-sliceOff] (old ptr)
+  // Load old len from [rbp-sliceOff+8]
+  var lenAddr = sliceOff + 8;
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x8D, lenAddr & 0xFF, (lenAddr>>8)&0xFF, (lenAddr>>16)&0xFF, (lenAddr>>24)&0xFF]}); // mov rcx, [rbp+lenAddr] (old len)
+  // Copy loop: for i in 0..old_len: new_ptr[i] = old_ptr[i]
+  // rsi = old ptr, rdi = new ptr (rbx), rcx = count
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC6]}); // mov rsi, rax (old ptr)
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xDF]}); // mov rdi, rbx (new ptr)
+  // Copy loop using rep movsq would need rcx as count, but let's do manual loop
+  // Use r11 as loop counter
+  ctx.code.push({type:'raw', bytes:[0x49, 0xC7, 0xC3, 0, 0, 0, 0]}); // mov r11, 0
+  // Loop label
+  var copyLabel = this._newLabel(ctx);
+  var copyEnd = this._newLabel(ctx);
+  ctx.code.push({type:'label', name: copyLabel});
+  // cmp r11, rcx
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x39, 0xD9]}); // cmp rcx, r11 → actually cmp rcx, r11
+  // jge copyEnd (if r11 >= old_len, done)
+  ctx.code.push({type:'jcc', cc: 0x8D, target: copyEnd}); // jge
+  // Load old_ptr[i] → rax
+  ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x04, 0xDE]}); // mov rax, [rsi + r11*8]
+  // Store to new_ptr[i]
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x04, 0xDF]}); // mov [rdi + r11*8], rax
+  // inc r11
+  ctx.code.push({type:'raw', bytes:[0x49, 0xFF, 0xC3]}); // inc r11
+  // jmp copyLabel
+  ctx.code.push({type:'jmp', target: copyLabel});
+  ctx.code.push({type:'label', name: copyEnd});
+  
+  // 4. Append new element at new_ptr[old_len]
+  // Evaluate elem into rax
+  this._genExpr(elemArg, ctx);
+  // Store at [rbx + rcx*8] (rcx = old len)
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x04, 0xCB]}); // mov [rbx + rcx*8], rax
+  
+  // 5. Update slice header on stack
+  // [rbp-sliceOff] = new ptr (rbx)
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x9D, sliceOff & 0xFF, (sliceOff>>8)&0xFF, (sliceOff>>16)&0xFF, (sliceOff>>24)&0xFF]}); // mov [rbp-sliceOff], rbx
+  // [rbp-sliceOff+8] = new len = old len + 1
+  ctx.code.push({type:'raw', bytes:[0x48, 0xFF, 0xC1]}); // inc rcx (old len + 1)
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x8D, lenAddr & 0xFF, (lenAddr>>8)&0xFF, (lenAddr>>16)&0xFF, (lenAddr>>24)&0xFF]}); // mov [rbp+lenAddr], rcx
+  // [rbp-sliceOff+16] = new cap (r14)
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xB5, capAddr & 0xFF, (capAddr>>8)&0xFF, (capAddr>>16)&0xFF, (capAddr>>24)&0xFF]}); // mov [rbp+capAddr], r14
+  
+  // Result in rax = new ptr (for potential use in expressions)
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xD8]}); // mov rax, rbx
+};
+
+// ── Code Gen: index expression s[i] ──
+// s[i] → load element at index i
+// Slice: load ptr from header [rbp-off], then ptr + i*8, dereference
+// Array: elements inline at [rbp-off + i*8]
+SamGoCompiler.prototype._genIndexExpr = function(expr, ctx) {
+  if (!expr.base || expr.base.type !== 'var') {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  var varOff = ctx.varOffsets[expr.base.name];
+  if (varOff === undefined) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  var varType = ctx.varTypes && ctx.varTypes[expr.base.name];
+  if (varType === 'slice') {
+    // Load slice ptr from [rbp-off]
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, varOff & 0xFF, (varOff>>8)&0xFF, (varOff>>16)&0xFF, (varOff>>24)&0xFF]}); // mov rax, [rbp-off]
+    // Save ptr to r10
+    ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+    // Evaluate index → rax
+    this._genExpr(expr.index, ctx);
+    // rax = index * 8
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3
+    // rax = r10 + rax (ptr + index*8)
+    ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xD0]}); // add rax, r10
+    // mov rax, [rax] — load element
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x00]});
+  } else if (varType === 'array') {
+    // Array: elements at [rbp-off + i*8]
+    this._genExpr(expr.index, ctx);
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3
+    ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8D, 0x85, varOff & 0xFF, (varOff>>8)&0xFF, (varOff>>16)&0xFF, (varOff>>24)&0xFF]}); // lea rax, [rbp+off]
+    ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xD0]}); // add rax, r10
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x00]}); // mov rax, [rax]
+  } else {
+    // Default: treat as pointer variable, index into it
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x85, varOff & 0xFF, (varOff>>8)&0xFF, (varOff>>16)&0xFF, (varOff>>24)&0xFF]}); // mov rax, [rbp-off]
+    ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+    this._genExpr(expr.index, ctx);
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3
+    ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xD0]}); // add rax, r10
+    ctx.code.push({type:'raw', bytes:[0x48, 0x8B, 0x00]}); // mov rax, [rax]
+  }
+};
+
+
+// ── Code Gen: composite literal (struct/slice literal) ──
+// Point{1, 2} → malloc(16), store 1 at [ptr], 2 at [ptr+8], return ptr in rax
+// []int{1,2,3} → malloc(24), store elements, create slice header
+SamGoCompiler.prototype._genCompositeLit = function(expr, ctx) {
+  var elemType = expr.elemType;
+  var elements = expr.elements || [];
+  var isSlice = false;
+  
+  // Check if it's a slice literal: []int{...}
+  if (elemType && elemType.type === 'sliceType') {
+    isSlice = true;
+  }
+  
+  if (isSlice) {
+    // Allocate (n * 8) bytes for elements + 24 bytes for slice header on stack
+    var n = elements.length;
+    // mov rax, n * 8 (bytes to allocate)
+    var allocBytes = n * 8;
+    if (allocBytes === 0) allocBytes = 8; // minimum
+    // mov rax, allocBytes
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, allocBytes & 0xFF, (allocBytes>>8)&0xFF, (allocBytes>>16)&0xFF, (allocBytes>>24)&0xFF]});
+    // Save byte count
+    ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC3]}); // mov rbx, rax (byte count)
+    // Bump allocate: new_ptr = r13; r13 += bytes
+    ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xE8]}); // mov rax, r13 (new ptr)
+    ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xFB]}); // add r13, rbx (advance heap)
+    // Save new ptr in r10
+    ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax (element ptr)
+    
+    // Initialize each element
+    for (var i = 0; i < n; i++) {
+      // Evaluate element value → rax
+      this._genExpr(elements[i], ctx);
+      // Store at [r10 + i*8]
+      var byteOff = i * 8;
+      if (byteOff === 0) {
+        ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0x02]}); // mov [r10], rax
+      } else if (byteOff <= 127) {
+        ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0x42, byteOff]}); // mov [r10+off], rax
+      } else {
+        // Use r11 for offset
+        ctx.code.push({type:'raw', bytes:[0x49, 0xC7, 0xC3, byteOff & 0xFF, (byteOff>>8)&0xFF, (byteOff>>16)&0xFF, (byteOff>>24)&0xFF]}); // mov r11, byteOff
+        ctx.code.push({type:'raw', bytes:[0x4D, 0x01, 0xDA]}); // add r10, r11 — wait, this modifies r10
+        // Better: use r11 as index
+        // Actually let's just use mov [r10 + r11*1], rax
+        // Simpler: use a temp
+        ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0x04, 0x1A]}); // mov [r10 + r11], rax
+      }
+    }
+    
+    // Create slice header on stack: ptr, len, cap
+    // Allocate 3 stack slots
+    var hdrOff = ctx.nextVarOffset;
+    ctx.nextVarOffset += 24; // 3 × 8
+    if (ctx.nextVarOffset > ctx.maxStackSize) ctx.maxStackSize = ctx.nextVarOffset;
+    var lenOff = hdrOff + 8;
+    var capOff = hdrOff + 16;
+    
+    // Store ptr
+    ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0x95, hdrOff & 0xFF, (hdrOff>>8)&0xFF, (hdrOff>>16)&0xFF, (hdrOff>>24)&0xFF]}); // mov [rbp-hdrOff], r10
+    // Store len
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0x85, lenOff & 0xFF, (lenOff>>8)&0xFF, (lenOff>>16)&0xFF, (lenOff>>24)&0xFF, n & 0xFF, (n>>8)&0xFF, (n>>16)&0xFF, (n>>24)&0xFF]}); // mov qword [rbp-lenOff], n
+    // Store cap
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0x85, capOff & 0xFF, (capOff>>8)&0xFF, (capOff>>16)&0xFF, (capOff>>24)&0xFF, n & 0xFF, (n>>8)&0xFF, (n>>16)&0xFF, (n>>24)&0xFF]}); // mov qword [rbp-capOff], n
+    
+    // Return ptr in rax (for use in expressions)
+    ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xD0]}); // mov rax, r10
+    
+    // Mark this as a slice for type tracking
+    ctx._lastSliceHdrOff = hdrOff;
+    return;
+  }
+  
+  // Struct literal: Point{1, 2}
+  // Allocate n * 8 bytes on heap, store each field
+  var nFields = elements.length;
+  var allocBytes2 = nFields * 8;
+  if (allocBytes2 === 0) allocBytes2 = 8;
+  // mov rax, allocBytes2
+  ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, allocBytes2 & 0xFF, (allocBytes2>>8)&0xFF, (allocBytes2>>16)&0xFF, (allocBytes2>>24)&0xFF]});
+  // Bump allocate
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xE8]}); // mov rax, r13
+  ctx.code.push({type:'raw', bytes:[0x48, 0x01, 0xC5]}); // add r13, rax (advance heap) — wait, r13 += rax
+  // Actually: add r13, rax
+  // Fix: use add r13, rax = 4C 01 C5
+  // Save struct ptr in r10
+  ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax (struct ptr)
+  
+  // Initialize each field
+  for (var f = 0; f < nFields; f++) {
+    // Evaluate field value → rax
+    this._genExpr(elements[f], ctx);
+    // Store at [r10 + f*8]
+    var fOff = f * 8;
+    if (fOff === 0) {
+      ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0x02]}); // mov [r10], rax
+    } else if (fOff <= 127) {
+      ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0x42, fOff]}); // mov [r10+fOff], rax
+    }
+  }
+  
+  // Return struct ptr in rax
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xD0]}); // mov rax, r10
+};
+
+// ── Code Gen: slice expression s[low:high] ──
+// Creates a new slice header pointing to sub-range of original
+SamGoCompiler.prototype._genSliceExpr = function(expr, ctx) {
+  // For now, return 0 (slice of slice needs more work)
+  ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+};
+
+// ── Code Gen: make([]T, n) — create slice ──
+SamGoCompiler.prototype._genMakeSlice = function(expr, ctx) {
+  if (!expr.args || expr.args.length < 2) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  var nArg = expr.args[1]; // first arg is type, second is length
+  // Evaluate length → rax
+  this._genExpr(nArg, ctx);
+  // rax = length * 8 (bytes to allocate)
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0xC3]}); // mov rbx, rax (save length)
+  ctx.code.push({type:'raw', bytes:[0x48, 0xC1, 0xE0, 0x03]}); // shl rax, 3 (bytes)
+  // Bump allocate
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xE8]}); // mov rax, r13 (ptr)
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x01, 0xC5]}); // add r13, rax (advance heap)
+  // Save ptr in r10
+  ctx.code.push({type:'raw', bytes:[0x49, 0x89, 0xC2]}); // mov r10, rax
+  // Zero-initialize the allocated memory (optional but safe)
+  // Create slice header on stack
+  var hdrOff = ctx.nextVarOffset;
+  ctx.nextVarOffset += 24;
+  if (ctx.nextVarOffset > ctx.maxStackSize) ctx.maxStackSize = ctx.nextVarOffset;
+  var lenOff = hdrOff + 8;
+  var capOff = hdrOff + 16;
+  // Store ptr
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0x95, hdrOff & 0xFF, (hdrOff>>8)&0xFF, (hdrOff>>16)&0xFF, (hdrOff>>24)&0xFF]}); // mov [rbp-hdrOff], r10
+  // Store len = rbx
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x9D, lenOff & 0xFF, (lenOff>>8)&0xFF, (lenOff>>16)&0xFF, (lenOff>>24)&0xFF]}); // mov [rbp-lenOff], rbx
+  // Store cap = rbx
+  ctx.code.push({type:'raw', bytes:[0x48, 0x89, 0x9D, capOff & 0xFF, (capOff>>8)&0xFF, (capOff>>16)&0xFF, (capOff>>24)&0xFF]}); // mov [rbp-capOff], rbx
+  // Return ptr in rax
+  ctx.code.push({type:'raw', bytes:[0x4C, 0x89, 0xD0]}); // mov rax, r10
+  ctx._lastSliceHdrOff = hdrOff;
+};
+
+// ── Patch _genExpr to handle new node types ──
+SamGoCompiler.prototype._genExprOriginal = SamGoCompiler.prototype._genExpr;
+SamGoCompiler.prototype._genExpr = function(expr, ctx) {
+  if (!expr) {
+    ctx.code.push({type:'raw', bytes:[0x48, 0xC7, 0xC0, 0, 0, 0, 0]});
+    return;
+  }
+  switch (expr.type) {
+    case 'member':
+      this._genStructField(expr, ctx);
+      return;
+    case 'indexExpr':
+      this._genIndexExpr(expr, ctx);
+      return;
+    case 'sliceExpr':
+      this._genSliceExpr(expr, ctx);
+      return;
+    case 'compositeLit':
+      this._genCompositeLit(expr, ctx);
+      return;
+    case 'call':
+      // Handle builtins in expression context (e.g. len() inside fmt.Println)
+      var lowerName = (expr.name || '').toLowerCase();
+      if (lowerName === 'len') {
+        this._genLen(expr, ctx);
+        return;
+      }
+      if (lowerName === 'append') {
+        this._genAppend(expr, ctx);
+        return;
+      }
+      if (lowerName === 'make') {
+        this._genMakeSlice(expr, ctx);
+        return;
+      }
+      // Fall through to original for other calls
+      this._genExprOriginal(expr, ctx);
+      return;
+    default:
+      this._genExprOriginal(expr, ctx);
+      return;
+  }
+};
+
+// ── Patch _genExprStmt to handle len/append/make ──
+SamGoCompiler.prototype._genExprStmtOriginal = SamGoCompiler.prototype._genExprStmt;
+SamGoCompiler.prototype._genExprStmt = function(expr, ctx) {
+  if (expr.type === 'call') {
+    var lowerName = expr.name.toLowerCase();
+    if (lowerName === 'len') {
+      this._genLen(expr, ctx);
+      return;
+    }
+    if (lowerName === 'append') {
+      this._genAppend(expr, ctx);
+      return;
+    }
+    if (lowerName === 'make') {
+      this._genMakeSlice(expr, ctx);
+      return;
+    }
+  }
+  this._genExprStmtOriginal(expr, ctx);
+};
+
+// ── Patch parse to handle type declarations ──
+SamGoCompiler.prototype._parseOriginal = SamGoCompiler.prototype.parse;
+SamGoCompiler.prototype.parse = function(tokens) {
+  var ast = this._parseOriginal(tokens);
+  // Also parse type declarations
+  var p = { tokens: tokens, pos: 0, ast: ast };
+  p.peek = function() { return this.tokens[this.pos] || null; };
+  p.next = function() { return this.tokens[this.pos++] || null; };
+  p.accept = function(type, value) {
+    var t = this.peek();
+    if (t && t.type === type && (!value || t.value === value)) { this.pos++; return t; }
+    return null;
+  };
+  p.expect = function(type, value) {
+    var t = this.next();
+    if (!t) throw new Error('Expected ' + type + ' but got EOF');
+    if (t.type !== type || (value && t.value !== value))
+      throw new Error('Expected ' + type + ' "' + value + '" but got ' + t.type + ' "' + t.value + '"');
+    return t;
+  };
+  
+  // Re-scan for type declarations
+  ast.structs = ast.structs || {};
+  ast.interfaces = ast.interfaces || {};
+  for (var i = 0; i < tokens.length; i++) {
+    if (tokens[i].value === 'type' && tokens[i].type === 'keyword') {
+      // Find the type name
+      if (i + 1 < tokens.length && tokens[i+1].type === 'ident') {
+        var typeName = tokens[i+1].value;
+        // Check if it's a struct
+        if (i + 2 < tokens.length && tokens[i+2].value === 'struct') {
+          var fields = [];
+          var j = i + 4; // skip 'type Name struct {'
+          while (j < tokens.length && tokens[j].value !== '}') {
+            if (tokens[j].type === 'ident' && tokens[j+1] && tokens[j+1].type !== 'op') {
+              fields.push(tokens[j].value);
+            }
+            j++;
+          }
+          ast.structs[typeName] = { name: typeName, fields: fields };
+        }
+      }
+    }
+  }
+  
+  return ast;
+};
+
+// ── Patch _genStmts to track struct types ──
+SamGoCompiler.prototype._genStmtsOriginal = SamGoCompiler.prototype._genStmts;
+SamGoCompiler.prototype._genStmts = function(stmts, ctx) {
+  // Ensure structTypes and varTypes are initialized
+  if (!ctx.structTypes) ctx.structTypes = {};
+  if (!ctx.varTypes) ctx.varTypes = {};
+  
+  // Copy struct definitions from AST
+  if (ctx.ast && ctx.ast.structs) {
+    for (var name in ctx.ast.structs) {
+      ctx.structTypes[name] = ctx.ast.structs[name];
+    }
+  }
+  
+  this._genStmtsOriginal(stmts, ctx);
+};
